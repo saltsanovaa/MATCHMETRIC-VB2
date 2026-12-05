@@ -1,0 +1,1273 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+
+type Page = "Dashboard" | "Roster Pemain" | "Live Scouting" | "Video Analysis" | "Statistik" | "Reports";
+type Player = { id:number; no:number; name:string; team:string; pos:string; rosterRole?:"Inti"|"Libero"|"Cadangan"; age:number; height:number; weight:number; dominant:string; status:string; matches:number; attack:number; ace:number; block:number; dig:number; assist:number; errors:number };
+type TeamPlayerDraft = { team:string; no:number; name:string; pos:string; role?:"Inti"|"Libero"|"Cadangan"; added?:boolean };
+
+const nav: { label: Page; icon: string }[] = [
+  { label: "Dashboard", icon: "▦" }, { label: "Roster Pemain", icon: "◈" },
+  { label: "Live Scouting", icon: "◎" }, { label: "Video Analysis", icon: "▶" },
+  { label: "Statistik", icon: "▥" },
+  { label: "Reports", icon: "▱" },
+];
+
+function resolveAnalysisVideoUrl(raw: string): { kind: "embed" | "file" | "invalid"; url: string } {
+  const value = raw.trim();
+  if (!value) return { kind: "invalid", url: "" };
+  try {
+    const parsed = new URL(value);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "youtu.be") {
+      const id = parsed.pathname.split("/").filter(Boolean)[0];
+      return id ? { kind: "embed", url: `https://www.youtube-nocookie.com/embed/${id}` } : { kind: "invalid", url: "" };
+    }
+    if (host.endsWith("youtube.com") || host === "youtube-nocookie.com") {
+      const id = parsed.searchParams.get("v") || parsed.pathname.match(/\/(?:embed|shorts|live)\/([^/?]+)/)?.[1];
+      return id ? { kind: "embed", url: `https://www.youtube-nocookie.com/embed/${id}` } : { kind: "invalid", url: "" };
+    }
+    if (host.endsWith("vimeo.com")) {
+      const id = parsed.pathname.match(/\/(?:video\/)?(\d+)/)?.[1];
+      return id ? { kind: "embed", url: `https://player.vimeo.com/video/${id}` } : { kind: "invalid", url: "" };
+    }
+    if (host.endsWith("vidio.com") && /\/(?:embed|live\/|watch\/)/i.test(parsed.pathname)) {
+      return { kind: "embed", url: value };
+    }
+    if (/\.(mp4|webm|ogg|m4v)(?:$|\?)/i.test(parsed.pathname + parsed.search)) return { kind: "file", url: value };
+    if (/\/embed\//i.test(parsed.pathname)) return { kind: "embed", url: value };
+    return { kind: "invalid", url: "" };
+  } catch { return { kind: "invalid", url: "" }; }
+}
+
+function App() {
+  const [page, setPage] = useState<Page>("Dashboard");
+  const [statisticsTab, setStatisticsTab] = useState<"Player Statistics"|"Team Statistics"|"Match Analysis">("Player Statistics");
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try { return (localStorage.getItem("volleydata-theme") as "light" | "dark") || "light"; }
+    catch { return "light"; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("volleydata-theme", theme); } catch {}
+  }, [theme]);
+  useEffect(() => {
+    const handleFullscreenKeys = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping = !!target && (
+        target.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
+      );
+
+      if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.altKey && !event.metaKey && !isTyping) {
+        if (!document.fullscreenElement) {
+          event.preventDefault();
+          void document.documentElement.requestFullscreen().catch(() => {});
+        }
+      }
+
+      if (event.key === "Escape" && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    window.addEventListener("keydown", handleFullscreenKeys);
+    return () => window.removeEventListener("keydown", handleFullscreenKeys);
+  }, []);
+  const [teamFilter, setTeamFilter] = useState("All Teams");
+  const [search, setSearch] = useState("");
+  const [notice, setNotice] = useState("");
+  const [homeScore, setHomeScore] = useState(0);
+  const [awayScore, setAwayScore] = useState(0);
+  const [setNumber, setSetNumber] = useState(1);
+  const [homeName, setHomeName] = useState("");
+  const [awayName, setAwayName] = useState("");
+  const [homeLineup, setHomeLineup] = useState(["", "", "", "", "", ""]);
+  const [homeLineupNumbers, setHomeLineupNumbers] = useState(["", "", "", "", "", "", "", ""]);
+  const [showLineupTable, setShowLineupTable] = useState(false);
+  const [editingCourtSlot, setEditingCourtSlot] = useState<{side:"Home"|"Away";index:number}|null>(null);
+  const [courtNumberDraft, setCourtNumberDraft] = useState("");
+  const [courtPositionDraft, setCourtPositionDraft] = useState("OH");
+  const [awayLineup, setAwayLineup] = useState(["", "", "", "", "", ""]);
+  const [awayLineupNumbers, setAwayLineupNumbers] = useState(["", "", "", "", "", "", "", ""]);
+  const [homeLibero, setHomeLibero] = useState("");
+  const [awayLibero, setAwayLibero] = useState("");
+  // null = pilih otomatis dari MD barisan belakang saat awal; "" = libero sedang di luar;
+  // string = MD tertentu yang sedang digantikan libero.
+  const [homeLiberoTarget, setHomeLiberoTarget] = useState<string|null>(null);
+  const [awayLiberoTarget, setAwayLiberoTarget] = useState<string|null>(null);
+  const [homePendingLiberoTarget, setHomePendingLiberoTarget] = useState("");
+  const [awayPendingLiberoTarget, setAwayPendingLiberoTarget] = useState("");
+  const [homeReserve, setHomeReserve] = useState("");
+  const [awayReserve, setAwayReserve] = useState("");
+  const [scoreHistory, setScoreHistory] = useState<{home:number;away:number;servingSide:"Home"|"Away";homeLineup:string[];awayLineup:string[];homeLiberoTarget:string|null;awayLiberoTarget:string|null;homePendingLiberoTarget:string;awayPendingLiberoTarget:string}[]>([]);
+  const [servingSide, setServingSide] = useState<"Home"|"Away">(() => { try { return (localStorage.getItem("volleydata-serving-side") as "Home"|"Away") || "Home"; } catch { return "Home"; } });
+  const [rotationAnimationSide, setRotationAnimationSide] = useState<"Home"|"Away"|null>(null);
+  const [scoutEvents, setScoutEvents] = useState<{id:number;side:"Home"|"Away";player:string;action:string;result:string;code?:string;set:number;time:string;pointSide:"Home"|"Away"|null}[]>(() => { try { return JSON.parse(localStorage.getItem("volleydata-scout-events") || "[]"); } catch { return []; } });
+  const [scoutLog, setScoutLog] = useState<string[]>([]);
+  const [lastScore, setLastScore] = useState<{home:number;away:number}|null>(null);
+  const [scoutAction, setScoutAction] = useState("Servis");
+  const [scoutSide, setScoutSide] = useState<"Home"|"Away">("Home");
+  const [scoutPlayer, setScoutPlayer] = useState("");
+  const [analysisCodeDraft, setAnalysisCodeDraft] = useState("");
+  const [scoutResult, setScoutResult] = useState("Ace");
+  const [matchNotes, setMatchNotes] = useState("");
+  const [analysisVideoUrl, setAnalysisVideoUrl] = useState("");
+  const [analysisVideoName, setAnalysisVideoName] = useState("");
+  const [analysisVideoLocalUrl, setAnalysisVideoLocalUrl] = useState("");
+  useEffect(() => () => { if (analysisVideoLocalUrl) URL.revokeObjectURL(analysisVideoLocalUrl); }, [analysisVideoLocalUrl]);
+  const [videoAnalysisNotes, setVideoAnalysisNotes] = useState<{id:number;time:string;text:string}[]>([]);
+  const [videoNoteDraft, setVideoNoteDraft] = useState("");
+  const [videoHomeTeam, setVideoHomeTeam] = useState(() => { try { return localStorage.getItem("volleydata-video-home-team") || ""; } catch { return ""; } });
+  const [videoAwayTeam, setVideoAwayTeam] = useState(() => { try { return localStorage.getItem("volleydata-video-away-team") || ""; } catch { return ""; } });
+  const [videoLineups, setVideoLineups] = useState<{Home:Record<number,string>;Away:Record<number,string>}>(() => { try { const saved=JSON.parse(localStorage.getItem("volleydata-video-lineups")||"null"); return saved&&saved.Home&&saved.Away?saved:{Home:{},Away:{}}; } catch { return {Home:{},Away:{}}; } });
+  const [showVideoPlayerForm, setShowVideoPlayerForm] = useState(false);
+  const [videoLineupDraft, setVideoLineupDraft] = useState<{Home:string[];Away:string[]}>(() => { try { const saved=JSON.parse(localStorage.getItem("volleydata-video-lineups")||"null"); return {Home:Array.from({length:7},(_,i)=>String(saved?.Home?.[i+1]||"")),Away:Array.from({length:7},(_,i)=>String(saved?.Away?.[i+1]||""))}; } catch { return {Home:Array(7).fill(""),Away:Array(7).fill("")}; } });
+  const [videoPlayerSide, setVideoPlayerSide] = useState<"Home"|"Away">("Home");
+  const [videoPlayerNumber, setVideoPlayerNumber] = useState("");
+  const [videoPlayerPosition, setVideoPlayerPosition] = useState("1");
+  useEffect(() => { try { localStorage.setItem("volleydata-video-lineups", JSON.stringify(videoLineups)); } catch {} }, [videoLineups]);
+  useEffect(() => { try { localStorage.setItem("volleydata-video-home-team", videoHomeTeam); localStorage.setItem("volleydata-video-away-team", videoAwayTeam); } catch {} }, [videoHomeTeam, videoAwayTeam]);
+  const [subSide, setSubSide] = useState<"Home"|"Away">("Home");
+  const [subOut, setSubOut] = useState("");
+  const [subIn, setSubIn] = useState("");
+  const [slotSubstitution, setSlotSubstitution] = useState<{side:"Home"|"Away";index:number}|null>(null);
+  const [slotSubIn, setSlotSubIn] = useState("");
+  const [substitutionPairs, setSubstitutionPairs] = useState<{side:"Home"|"Away";starter:string;substitute:string;completed:boolean}[]>([]);
+  const [showPlayerForm, setShowPlayerForm] = useState(false);
+  const [teamNames, setTeamNames] = useState<string[]>(() => { try { const saved = JSON.parse(localStorage.getItem("volleydata-team-names") || "[]"); return Array.isArray(saved) && saved.length ? saved.slice(0,2) : ["Home", "Away"]; } catch { return ["Home", "Away"]; } });
+  const [teamNameDraft, setTeamNameDraft] = useState("");
+  const [teamRows, setTeamRows] = useState<Record<string, TeamPlayerDraft[]>>(() => { try { return JSON.parse(localStorage.getItem("volleydata-team-rows") || "{}"); } catch { return {}; } });
+  const [analysisMode, setAnalysisMode] = useState<"single" | "compare">("compare");
+  const [analysisTeamA, setAnalysisTeamA] = useState("");
+  const [analysisTeamB, setAnalysisTeamB] = useState("");
+  const [selectedPlayer, setSelectedPlayer] = useState<Player | null>(null);
+  const [players, setPlayers] = useState<Player[]>(() => { try { return JSON.parse(localStorage.getItem("volleydata-players") || "[]"); } catch { return []; } });
+  useEffect(() => { try { localStorage.setItem("volleydata-serving-side", servingSide); } catch {} }, [servingSide]);
+  useEffect(() => { try { localStorage.setItem("volleydata-scout-events", JSON.stringify(scoutEvents)); } catch { setNotice("Riwayat scouting tidak dapat disimpan di browser."); } }, [scoutEvents]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("volleydata-team-names", JSON.stringify(teamNames));
+      localStorage.setItem("volleydata-team-rows", JSON.stringify(teamRows));
+      localStorage.setItem("volleydata-players", JSON.stringify(players));
+    } catch { setNotice("Penyimpanan browser penuh atau tidak tersedia. Ekspor/cadangkan data sebelum menutup browser."); }
+  }, [teamNames, teamRows, players]);
+
+  const filteredPlayers = useMemo(() => players.filter(p =>
+    (teamFilter === "All Teams" || p.team === teamFilter) &&
+    `${p.name} ${p.pos} ${p.team} ${p.no}`.toLowerCase().includes(search.toLowerCase())
+  ), [players, teamFilter, search]);
+  const addPlayer = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const num = (key:string) => Number(f.get(key) || 0);
+    const next:Player = { id:Date.now(), no:num("no"), name:String(f.get("name")||""), team:String(f.get("team")||teamNames[0]||""), pos:String(f.get("pos")||"Outside Hitter"), age:num("age"), height:num("height"), weight:num("weight"), dominant:String(f.get("dominant")||"Right"), status:String(f.get("status")||"Active"), matches:num("matches"), attack:num("attack"), ace:num("ace"), block:num("block"), dig:num("dig"), assist:num("assist"), errors:num("errors") };
+    setPlayers(old => [...old,next]); setShowPlayerForm(false); setNotice("Profil atlet berhasil ditambahkan pada sesi ini.");
+  };
+
+  const teamRoster = (team:string) => players.filter(p => p.team === team);
+  const teamMetrics = (team:string) => {
+    const roster = teamRoster(team);
+    return { roster:roster.length, attack:roster.reduce((a,p)=>a+p.attack,0), ace:roster.reduce((a,p)=>a+p.ace,0), block:roster.reduce((a,p)=>a+p.block,0), dig:roster.reduce((a,p)=>a+p.dig,0), assist:roster.reduce((a,p)=>a+p.assist,0), errors:roster.reduce((a,p)=>a+p.errors,0) };
+  };
+  const createTeam = (e:React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const name = teamNameDraft.trim();
+    if (!name) return;
+    if (teamNames.some(t => t.toLowerCase() === name.toLowerCase())) { setNotice("Nama tim tersebut sudah terdaftar."); return; }
+    if (teamNames.length >= 2) { setNotice("Untuk analisis ini, maksimal dua tim dapat didaftarkan."); return; }
+    setTeamNames(old => [...old, name]);
+    setTeamRows(old => ({ ...old, [name]: Array.from({length:6}, () => ({team:name,no:0,name:"",pos:"OH",role:"Inti" as const})) }));
+    if (!analysisTeamA) setAnalysisTeamA(name); else if (!analysisTeamB) setAnalysisTeamB(name);
+    setTeamNameDraft(""); setNotice(`Tim ${name} berhasil dibuat dengan 6 baris pemain awal.`);
+  };
+  const renameTeam = (oldName:string, rawName:string) => {
+    const newName = rawName.trim();
+    if (!newName || newName === oldName) return;
+    if (teamNames.some(t => t.toLowerCase() === newName.toLowerCase() && t !== oldName)) {
+      setNotice("Nama tim tersebut sudah digunakan. Gunakan nama yang berbeda.");
+      return;
+    }
+    setTeamNames(old => old.map(t => t === oldName ? newName : t));
+    setTeamRows(old => {
+      const next = {...old};
+      const rows = next[oldName] || [];
+      delete next[oldName];
+      next[newName] = rows.map(row => ({...row, team:newName}));
+      return next;
+    });
+    setPlayers(old => old.map(player => player.team === oldName ? {...player, team:newName} : player));
+    if (homeName === oldName) setHomeName(newName);
+    if (awayName === oldName) setAwayName(newName);
+    if (videoHomeTeam === oldName) setVideoHomeTeam(newName);
+    if (videoAwayTeam === oldName) setVideoAwayTeam(newName);
+    if (analysisTeamA === oldName) setAnalysisTeamA(newName);
+    if (analysisTeamB === oldName) setAnalysisTeamB(newName);
+    setNotice(`Nama tim berhasil diperbarui menjadi ${newName}.`);
+  };
+  const updateTeamRow = (team:string, index:number, key:"no"|"name"|"pos"|"role", value:string) => {
+    setTeamRows(old => {
+      const current = old[team] || [];
+      const base = current.length ? [...current] : [
+        ...teamRoster(team).map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti" as const})),
+        ...Array.from({length:Math.max(0,6-teamRoster(team).length)},()=>({team,no:0,name:"",pos:"OH",role:"Inti" as const}))
+      ];
+      while (base.length <= index) base.push({team,no:0,name:"",pos:"OH",role:"Inti" as const});
+      base[index] = {...base[index],[key]:key==="no"?(value===""?0:Number(value)):value};
+      return {...old,[team]:base};
+    });
+  };
+  const saveTeamRow = (team:string, index:number) => {
+    const row = teamRows[team]?.[index];
+    if (!row || !row.name.trim() || !Number.isFinite(row.no) || row.no < 0) { setNotice("Lengkapi nomor punggung dan nama pemain terlebih dahulu."); return; }
+    const roster = teamRoster(team);
+    if (roster.length >= 25) { setNotice(`${team} sudah mencapai batas maksimal 25 pemain.`); return; }
+    if (roster.some(p=>p.no===row.no)) { setNotice(`Nomor punggung ${row.no} sudah digunakan di ${team}.`); return; }
+    const posMap:Record<string,string>={OH:"Outside Hitter",OP:"Opposite",S:"Setter",L:"Libero",MD:"Middle Blocker"};
+    const draft:Player={id:Date.now()+index,no:row.no,name:row.name.trim(),team,pos:posMap[row.pos]||row.pos,age:0,height:0,weight:0,dominant:"Right",status:"Active",matches:0,attack:0,ace:0,block:0,dig:0,assist:0,errors:0};
+    setPlayers(old=>[...old,draft]);
+    setTeamRows(old=>({...old,[team]:old[team].map((r,i)=>i===index?{team,no:0,name:"",pos:"OH",role:"Inti" as const}:r)}));
+    setNotice(`Pemain ${draft.name} berhasil disimpan ke ${team}.`);
+  };
+  const deleteRosterPlayer = (team:string, index:number) => {
+    const rows = teamRows[team] || [];
+    const row = rows[index];
+    if (!row || (!row.name.trim() && !row.no)) return;
+    const match = teamRoster(team).find(p => p.no === row.no && p.name === row.name.trim());
+    if (match) {
+      const updated = players.filter(p => p.id !== match.id);
+      setPlayers(updated);
+      try { localStorage.setItem("volleydata-players", JSON.stringify(updated)); } catch {}
+    }
+    const updatedRows = {...teamRows, [team]: rows.map((r,i)=>i===index?{team,no:0,name:"",pos:"OH",role:"Inti" as const}:r)};
+    setTeamRows(updatedRows);
+    try { localStorage.setItem("volleydata-team-rows", JSON.stringify(updatedRows)); } catch {}
+    setNotice(`Data pemain pada baris ${index+1} di ${team} telah dihapus.`);
+  };
+  const addTeamRow = (team:string) => {
+    // Selalu mulai dengan tepat 6 baris; setiap klik menambahkan SATU baris di paling bawah.
+    const savedDraft = teamRows[team] || [];
+    const rosterDraft = teamRoster(team).map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti" as const}));
+    const current = savedDraft.length ? [...savedDraft] : rosterDraft;
+    // Abaikan baris kosong warisan dari versi lama; pertahankan baris kosong yang memang ditambahkan lewat tombol.
+    let lastNeeded = 0;
+    current.forEach((row,i)=>{ if(row.name.trim() || row.no>0 || row.added) lastNeeded=i+1; });
+    const normalized = Array.from({length:Math.max(6,lastNeeded)},(_,i)=>current[i]||({team,no:0,name:"",pos:"OH",role:"Inti" as const}));
+    if (normalized.length >= 25) { setNotice(`${team} sudah mencapai batas maksimal 25 baris pemain.`); return; }
+    const updated = [...normalized,{team,no:0,name:"",pos:"OH",role:"Inti" as const,added:true}];
+    setTeamRows(old=>{
+      const next={...old,[team]:updated};
+      try { localStorage.setItem("volleydata-team-rows",JSON.stringify(next)); } catch { setNotice("Baris ditambahkan, tetapi penyimpanan browser gagal."); }
+      return next;
+    });
+    setNotice(`Satu baris baru ditambahkan di bawah baris ${updated.length-1}. Total sekarang ${updated.length} baris untuk ${team}.`);
+  };
+  const saveTeamRoster = (team:string) => {
+    const storedRows = teamRows[team] || [];
+    const sourceRows = storedRows.length ? storedRows : teamRoster(team).map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti" as const}));
+    const rows = Array.from({length:Math.max(6,sourceRows.length)},(_,i)=>sourceRows[i]||({team,no:0,name:"",pos:"OH",role:"Inti" as const}));
+    const filled = rows.filter(row=>row.name.trim() || row.no>0);
+    if (!filled.length) { setNotice(`Isi nomor punggung dan nama minimal satu pemain ${team} sebelum menyimpan.`); return; }
+    if (filled.length > 25) { setNotice(`${team} maksimal memiliki 25 pemain.`); return; }
+    if (filled.some(row=>!row.name.trim() || !Number.isInteger(Number(row.no)) || Number(row.no)<0 || Number(row.no)>99 || !row.pos)) {
+      setNotice("Periksa kembali: setiap baris yang digunakan harus memiliki nomor punggung 0–99, nama, dan posisi."); return;
+    }
+    const numbers = filled.map(row=>Number(row.no));
+    if (new Set(numbers).size !== numbers.length) { setNotice(`Nomor punggung tidak boleh sama dalam tim ${team}.`); return; }
+    const posMap:Record<string,string>={OH:"Outside Hitter",OP:"Opposite",S:"Setter",L:"Libero",MD:"Middle Blocker"};
+    const existing = teamRoster(team);
+    const updatedRoster:Player[] = filled.map((row,index)=>{
+      const previous = existing.find(player=>player.no===Number(row.no) || player.name.trim().toLowerCase()===row.name.trim().toLowerCase());
+      return {...(previous || {id:Date.now()+index,no:Number(row.no),name:row.name.trim(),team,pos:posMap[row.pos]||row.pos,age:0,height:0,weight:0,dominant:"Right",status:"Active",matches:0,attack:0,ace:0,block:0,dig:0,assist:0,errors:0}),no:Number(row.no),name:row.name.trim(),team,pos:posMap[row.pos]||row.pos,rosterRole:row.role||"Inti"};
+    });
+    const updatedPlayers=[...players.filter(player=>player.team!==team),...updatedRoster];
+    const updatedRows={...teamRows,[team]:rows};
+    try {
+      localStorage.setItem("volleydata-team-names",JSON.stringify(teamNames));
+      localStorage.setItem("volleydata-team-rows",JSON.stringify(updatedRows));
+      localStorage.setItem("volleydata-players",JSON.stringify(updatedPlayers));
+      setTeamRows(updatedRows); setPlayers(updatedPlayers);
+      setNotice(`${updatedRoster.length} pemain ${team} berhasil disimpan. Susunan ${rows.length} baris tetap tersimpan di browser dan tersedia di Live Scouting.`);
+    } catch { setNotice("Penyimpanan gagal. Pastikan penyimpanan browser tidak penuh dan jangan tutup halaman sebelum mencoba lagi."); }
+  };
+
+  const scoutingRoster = (side:"Home"|"Away") => players.filter(p => p.team === (side === "Home" ? homeName : awayName));
+  const playerLabel = (p:Player) => `#${p.no} ${p.name} · ${p.pos}`;
+  const playerNumberLabel = (value:string) => value.match(/^#?\s*(\d+)/)?.[1] ? `#${value.match(/^#?\s*(\d+)/)![1]}` : value;
+  // Tombol 🔁 memiliki dua perilaku:
+  // 1) Pemain inti: buka daftar semua pemain roster yang belum berada di lapangan.
+  // 2) Pemain pengganti yang sedang bermain: langsung kembalikan pasangan pemain yang keluar.
+  const getAvailableSlotSubstitutes = (side:"Home"|"Away", index:number) => {
+    const current = side === "Home" ? homeLineup : awayLineup;
+    return scoutingRoster(side).filter(player =>
+      !current.some((value, activeIndex) => activeIndex !== index && value === playerLabel(player))
+    );
+  };
+  const openSlotSubstitution = (side:"Home"|"Away", index:number) => {
+    const current = side === "Home" ? homeLineup : awayLineup;
+    const activePlayer = current[index] || "";
+    if (!activePlayer) { setNotice("Isi posisi pemain terlebih dahulu sebelum melakukan pergantian."); return; }
+
+    // Setelah pasangan A-B terbentuk, tombol 🔁 pada siapa pun yang sedang
+    // berada di posisi itu selalu menukar kembali dengan pasangannya.
+    // Jadi urutannya dapat berulang: A → B → A → B, tanpa memilih nama lagi.
+    const activePair = substitutionPairs.find(pair =>
+      pair.side === side && (pair.starter === activePlayer || pair.substitute === activePlayer)
+    );
+    if (activePair) {
+      const incomingPlayer = activePlayer === activePair.starter ? activePair.substitute : activePair.starter;
+      const setter = side === "Home" ? setHomeLineup : setAwayLineup;
+      setter(old => old.map((value,i) => i === index ? incomingPlayer : value));
+      setSubstitutionPairs(old => old.map(pair =>
+        pair.side === side && pair.starter === activePair.starter && pair.substitute === activePair.substitute
+          ? {...pair,completed: incomingPlayer === pair.starter}
+          : pair
+      ));
+      setScoutSide(side);
+      setScoutPlayer(incomingPlayer);
+      setScoutLog(old => [`Pergantian ${side}: ${playerNumberLabel(activePlayer)} keluar, ${playerNumberLabel(incomingPlayer)} masuk`, ...old]);
+      setNotice(`${playerNumberLabel(activePlayer)} keluar. ${playerNumberLabel(incomingPlayer)} otomatis masuk sebagai pasangan pergantiannya.`);
+      return;
+    }
+
+    if (getAvailableSlotSubstitutes(side,index).length === 0) {
+      setNotice("Tidak ada pemain roster yang sedang berada di luar lapangan untuk dipilih.");
+      return;
+    }
+    setSlotSubstitution({side,index});
+    setSlotSubIn("");
+  };
+  const applySlotSubstitution = () => {
+    if (!slotSubstitution || !slotSubIn) return;
+    const {side,index} = slotSubstitution;
+    const current = side === "Home" ? homeLineup : awayLineup;
+    const incoming = scoutingRoster(side).find(player => playerLabel(player) === slotSubIn);
+    if (!incoming) { setNotice("Pemain pengganti tidak ditemukan pada roster tim."); return; }
+    if (current.some((value,i) => i !== index && value === slotSubIn)) { setNotice("Pemain tersebut sudah berada di lapangan."); return; }
+    const outgoing = current[index];
+    const setter = side === "Home" ? setHomeLineup : setAwayLineup;
+    // Simpan pasangan pergantian: pemain pengganti hanya boleh mengembalikan
+    // pemain yang sama yang keluar pada pergantian pertama.
+    setSubstitutionPairs(old => [...old.filter(pair => !(pair.side === side && (pair.starter === outgoing || pair.substitute === slotSubIn))), {side,starter:outgoing,substitute:slotSubIn,completed:false}]);
+    setter(old => old.map((value,i) => i === index ? slotSubIn : value));
+    setScoutSide(side);
+    setScoutPlayer(slotSubIn);
+    setScoutLog(old => [`Pergantian ${side} posisi ${index+1}: ${playerNumberLabel(outgoing)} keluar, ${playerNumberLabel(slotSubIn)} masuk`, ...old]);
+    setNotice(`Pergantian berhasil: ${playerNumberLabel(slotSubIn)} masuk menggantikan ${playerNumberLabel(outgoing)}.`);
+    setSlotSubstitution(null);
+    setSlotSubIn("");
+  };
+  // Satu libero hanya menggantikan SATU MD pada satu waktu. Dua MD tetap tersimpan
+  // sebagai pemain rotasi; libero berpindah pasangan saat MD pengganti kembali ke depan.
+  const isMDLabel = (label:string) => /(?:·\s*)(MD|MIDDLE BLOCKER)$/i.test(label.trim());
+  const getActiveLiberoTarget = (side:"Home"|"Away") => {
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const explicit = side === "Home" ? homeLiberoTarget : awayLiberoTarget;
+    // Kondisi awal: Libero menggantikan MD yang berada di posisi 5 (index 4).
+    // Jangan mencari MD di posisi belakang lain karena itu bisa memilih pemain yang salah.
+    if (explicit !== null) return explicit;
+    return lineup[4] && isMDLabel(lineup[4]) ? lineup[4] : "";
+  };
+  // Simpan Libero dan pemain pengganti umum secara TERPISAH. Kotak luar hanya
+  // menampilkan pemain yang sedang berada di luar: MD target saat Libero aktif,
+  // atau Libero saat MD kembali bermain.
+  const getLiberoPlayer = (side:"Home"|"Away") => side === "Home" ? homeLibero : awayLibero;
+  const getExternalPlayer = (side:"Home"|"Away") => getLiberoPlayer(side) || (side === "Home" ? homeReserve : awayReserve) || "";
+  const isLiberoExternalPlayer = (side:"Home"|"Away") => /(?:·\s*)(L|LIBERO)$/i.test(getLiberoPlayer(side).trim());
+  const getDisplayedExternalPlayer = (side:"Home"|"Away") => {
+    const activeTarget = getActiveLiberoTarget(side);
+    if (activeTarget && getLiberoPlayer(side)) return activeTarget;
+    return getLiberoPlayer(side) || (side === "Home" ? homeReserve : awayReserve) || "";
+  };
+  const getDisplayedCourtPlayer = (side:"Home"|"Away", index:number) => {
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const actual = lineup[index] || "";
+    const target = getActiveLiberoTarget(side);
+    const libero = getLiberoPlayer(side);
+    return actual && actual === target && libero ? libero : actual;
+  };
+  const renderCourtPlayerBox = (side:"Home"|"Away", index:number, position:number, row:string) => {
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const actualValue = lineup[index] || "";
+    const value = getDisplayedCourtPlayer(side,index);
+    const isAutoLibero = !!value && value !== actualValue;
+    const isAway = side === "Away";
+    return <div className={`player-box lineup-player manual-player-box ${isAway?"away-player":""} ${isAutoLibero?"auto-libero-on-court":""}`} key={`${side}-${index}`}>
+      <button type="button" className="manual-player-content" onClick={()=>{if(value){setScoutSide(side);setScoutPlayer(value);}setEditingCourtSlot({side,index});setCourtNumberDraft(actualValue.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft(actualValue.split("·").pop()?.trim()||"OH");}}>
+        <small>{row} · POSISI {position}{isAutoLibero?" · LIBERO MASUK":""}</small><b>{value?playerNumberLabel(value):"＋"}</b><span>{value?value.split("·").pop()?.trim():"Nomor · Posisi"}</span>
+      </button>
+      <button type="button" className="slot-substitute-btn" title="Ganti pemain pada posisi ini" aria-label={`Ganti pemain ${side} posisi ${position}`} onClick={()=>openSlotSubstitution(side,index)}>🔁</button>
+    </div>;
+  };
+  const assignRosterNumber = (side:"Home"|"Away", rawNumber:string) => {
+    const number = Number(rawNumber);
+    if (!rawNumber.trim() || !Number.isInteger(number) || number < 0 || number > 99) { setNotice("Masukkan nomor punggung 0–99."); return false; }
+    const player = scoutingRoster(side).find(p => p.no === number);
+    if (!player) { setNotice(`Nomor punggung ${number} tidak ditemukan di roster Tim ${side}.`); return false; }
+    const label = playerLabel(player);
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const libero = side === "Home" ? homeLibero : awayLibero;
+    const reserve = side === "Home" ? homeReserve : awayReserve;
+    if (lineup.includes(label) || libero === label || reserve === label) { setNotice(`${label} sudah ditempatkan di susunan ${side}.`); return false; }
+    const role = player.rosterRole || (player.pos.toLowerCase().includes("libero") ? "Libero" : "Inti");
+    if (role === "Libero") {
+      if (libero) { setNotice(`Slot libero ${side} sudah terisi. Kosongkan slot terlebih dahulu.`); return false; }
+      (side === "Home" ? setHomeLibero : setAwayLibero)(label);
+      setNotice(`${label} otomatis ditempatkan pada slot Libero ${side}.`);
+      return true;
+    }
+    if (role === "Cadangan") {
+      if (reserve) { setNotice(`Slot pemain tambahan ${side} sudah terisi. Kosongkan slot terlebih dahulu.`); return false; }
+      (side === "Home" ? setHomeReserve : setAwayReserve)(label);
+      setNotice(`${label} otomatis ditempatkan di luar lapangan sebagai pemain tambahan ${side}.`);
+      return true;
+    }
+    const emptyIndex = lineup.findIndex(value => !value);
+    if (emptyIndex < 0) { setNotice(`Enam posisi lapangan Tim ${side} sudah terisi. Atur peran pemain menjadi Cadangan untuk slot tambahan.`); return false; }
+    (side === "Home" ? setHomeLineup : setAwayLineup)(old => old.map((value,index) => index === emptyIndex ? label : value));
+    setNotice(`${label} otomatis masuk ke posisi Rotasi ${emptyIndex + 1} Tim ${side}.`);
+    return true;
+  };
+  const pageTitle = page === "Dashboard" ? "Dashboard Overview" : page;
+  const playerMatchStats = useMemo(() => {
+    const keys = new Map<string, {side:"Home"|"Away";player:string;serve:number;ace:number;serveError:number;attack:number;block:number;assist:number;receive:number;receivePositive:number;dig:number;defense:number;errors:number;mvpScore:number}>();
+    for (const e of scoutEvents) {
+      const key = `${e.side}::${e.player}`;
+      if (!keys.has(key)) keys.set(key,{side:e.side,player:e.player,serve:0,ace:0,serveError:0,attack:0,block:0,assist:0,receive:0,receivePositive:0,dig:0,defense:0,errors:0,mvpScore:0});
+      const st = keys.get(key)!;
+      if (e.action === "Servis") { st.serve++; if (e.result === "Ace") {st.ace++;st.mvpScore+=3;} if (e.result === "Error") {st.serveError++;st.errors++;st.mvpScore-=1;} }
+      if (e.action === "Attack" && e.result === "Kill") {st.attack++;st.mvpScore+=3;}
+      if (e.action === "Attack" && (e.result === "Error" || e.result === "Blocked")) {st.errors++;st.mvpScore-=1;}
+      if (e.action === "Block" && e.result === "Point") {st.block++;st.mvpScore+=3;}
+      if (e.action === "Block" && e.result === "Error") {st.errors++;st.mvpScore-=1;}
+      if (e.action === "Set" && e.result === "Good") {st.assist++;st.mvpScore+=2;}
+      if (e.action === "Set" && e.result === "Error") {st.errors++;st.mvpScore-=1;}
+      if (e.action === "Receive") {st.receive++; if (e.result === "Perfect" || e.result === "Positive") {st.receivePositive++;st.mvpScore+=e.result === "Perfect"?2:1;} if (e.result === "Error") {st.errors++;st.mvpScore-=1;} }
+      if (e.action === "Dig" && e.result === "Berhasil") {st.dig++;st.mvpScore+=1;}
+      if (e.action === "Dig" && e.result === "Gagal") {st.errors++;st.mvpScore-=1;}
+      if (e.action === "Defense" && e.result === "Berhasil") {st.defense++;st.mvpScore+=1;}
+      if (e.action === "Defense" && e.result === "Gagal") {st.errors++;st.mvpScore-=1;}
+      if (e.action === "Unforced Error" && e.result === "Error") {st.errors++;st.mvpScore-=1;}
+    }
+    return [...keys.values()].sort((a,b)=>b.mvpScore-a.mvpScore || (b.attack+b.ace+b.block)-(a.attack+a.ace+a.block));
+  }, [scoutEvents]);
+  const mvpPlayers = playerMatchStats.length ? playerMatchStats.filter(p=>p.mvpScore===playerMatchStats[0].mvpScore) : [];
+  const reportTimestamp = new Date().toLocaleString("id-ID");
+  const exportMatchExcel = () => {
+    const esc = (v:unknown) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    const pct = (n:number,d:number) => d ? `${Math.round(n/d*100)}%` : "-";
+    const worksheet = (name:string, headers:string[], rows:(string|number)[][]) => `<Worksheet ss:Name="${esc(name)}"><Table><Row>${headers.map(h=>`<Cell><Data ss:Type="String">${esc(h)}</Data></Cell>`).join("")}</Row>${rows.map(row=>`<Row>${row.map(v=>`<Cell><Data ss:Type="${typeof v === "number" ? "Number" : "String"}">${esc(v)}</Data></Cell>`).join("")}</Row>`).join("")}</Table></Worksheet>`;
+    const headers = ["Pemain","Set tercatat","Servis","Ace","Attack berhasil","Attack percobaan","Attack %","Block berhasil","Block percobaan","Block %","Receive berhasil","Receive percobaan","Receive %","Set berhasil","Set percobaan","Dig berhasil","Dig percobaan","Defense berhasil","Defense percobaan","Error","Skor performa","Jumlah event"];
+    const sheets = (["Home","Away"] as const).map(side => {
+      const rows = teamMatchStats.filter(p=>p.side===side).sort((a,b)=>b.score-a.score||b.attackPoint-a.attackPoint).map(p=>[p.player,[...p.sets].sort((a,b)=>a-b).join(", "),p.serve,p.ace,p.attackPoint,p.attackAttempt,pct(p.attackPoint,p.attackAttempt),p.blockPoint,p.blockAttempt,pct(p.blockPoint,p.blockAttempt),p.receiveSuccess,p.receiveAttempt,pct(p.receiveSuccess,p.receiveAttempt),p.setSuccess,p.setAttempt,p.digSuccess,p.digAttempt,p.defenseSuccess,p.defenseAttempt,p.errors,p.score,p.events]);
+      return worksheet(side==="Home"?(homeName||teamNames[0]||"HOME").slice(0,31):(awayName||teamNames[1]||"AWAY").slice(0,31),headers,rows);
+    }).join("");
+    const setRows = Array.from(new Set(scoutEvents.map(e=>e.set))).sort((a,b)=>a-b).map(set=>[set,scoutEvents.filter(e=>e.set===set).length,scoutEvents.filter(e=>e.set===set&&e.pointSide==="Home").length,scoutEvents.filter(e=>e.set===set&&e.pointSide==="Away").length]);
+    const eventRows = scoutEvents.map(e=>[e.set,e.time,e.side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY"),e.player,e.action,e.result,e.pointSide||""]);
+    const xml=`<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><DocumentProperties xmlns="urn:schemas-microsoft-com:office:office"><Title>VOLLEYDATA Match Report</Title><Author>VOLLEYDATA</Author></DocumentProperties>${worksheet("Ringkasan Set",["Set","Jumlah event","Poin HOME tercatat","Poin AWAY tercatat"],setRows)}${sheets}${worksheet("Riwayat Scouting",["Set","Waktu","Tim","Pemain","Teknik","Hasil","Poin untuk"],eventRows)}</Workbook>`;
+    const blob = new Blob(["\ufeff",xml],{type:"application/vnd.ms-excel;charset=utf-8"});
+    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=`VOLLEYDATA_Match_Report_${new Date().toISOString().slice(0,10)}.xls`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    setNotice("Laporan Excel berhasil dibuat. Buka file .xls menggunakan Microsoft Excel atau aplikasi spreadsheet yang kompatibel.");
+  };
+  const exportMatchPdf = () => {
+    const pct = (n:number,d:number) => d ? `${Math.round(n/d*100)}%` : "-";
+    const popup=window.open("","_blank");
+    if(!popup){setNotice("Popup diblokir browser. Izinkan pop-up untuk VOLLEYDATA, lalu coba Export PDF lagi.");return;}
+    const teamSection=(side:"Home"|"Away")=>{
+      const label=side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY");
+      const rows=teamMatchStats.filter(p=>p.side===side).sort((a,b)=>b.score-a.score||b.attackPoint-a.attackPoint);
+      const rated=rows.filter(p=>p.events>0); const best=rated.length>1?Math.max(...rated.map(p=>p.score)):null; const worst=rated.length>1?Math.min(...rated.map(p=>p.score)):null;
+      return `<h2>${label}</h2><table><thead><tr><th>Pemain</th><th>Set</th><th>Servis/Ace</th><th>Attack</th><th>Attack %</th><th>Block</th><th>Block %</th><th>Receive</th><th>Receive %</th><th>Set berhasil</th><th>Dig</th><th>Defense</th><th>Error</th><th>Skor</th><th>Status</th></tr></thead><tbody>${rows.map(p=>`<tr class="${p.events>0&&best!==null&&p.score===best?"best":p.events>0&&worst!==null&&p.score===worst&&p.score!==best?"worst":""}"><td>${p.player}</td><td>${[...p.sets].sort((a,b)=>a-b).join(", ")||"-"}</td><td>${p.serve}/${p.ace}</td><td>${p.attackPoint}/${p.attackAttempt}</td><td>${pct(p.attackPoint,p.attackAttempt)}</td><td>${p.blockPoint}/${p.blockAttempt}</td><td>${pct(p.blockPoint,p.blockAttempt)}</td><td>${p.receiveSuccess}/${p.receiveAttempt}</td><td>${pct(p.receiveSuccess,p.receiveAttempt)}</td><td>${p.setSuccess}/${p.setAttempt}</td><td>${p.digSuccess}/${p.digAttempt}</td><td>${p.defenseSuccess}/${p.defenseAttempt}</td><td>${p.errors}</td><td>${p.score}</td><td>${p.events>0&&best!==null&&p.score===best?"TERBAIK":p.events>0&&worst!==null&&p.score===worst&&p.score!==best?"TERENDAH":"-"}</td></tr>`).join("")}</tbody></table>`;
+    };
+    const sets=[...new Set(scoutEvents.map(e=>e.set))].sort((a,b)=>a-b);
+    popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>VOLLEYDATA Match Report</title><style>body{font:12px Arial,sans-serif;color:#233047;padding:24px}.pdf-brand{display:flex;align-items:center;gap:14px;border-bottom:3px solid #1e4f91;padding:0 0 14px;margin:0 0 18px}.pdf-brand-mark{width:58px;height:58px;flex:0 0 58px}.pdf-brand-mark svg{width:100%;height:100%}.pdf-brand h1{margin:0;color:#1e4f91;font-size:27px;letter-spacing:1px}.pdf-brand p{margin:3px 0;color:#285d9f;font-size:9px;font-weight:800;letter-spacing:1.2px}.pdf-brand small{color:#65748a;font-size:10px}h1{margin:0;color:#1e4f91}h2{margin:24px 0 8px;color:#285d9f}p{color:#65748a}.meta{padding:12px;background:#f1f5fb;margin:16px 0}table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:9px}th{background:#eaf0f8;text-align:left}th,td{border:1px solid #d7e0eb;padding:6px 5px}.best{background:#e5f7ec;color:#176b43}.worst{background:#ffeded;color:#a83d3d}.note{font-size:9px;color:#6b7789}.pdf-mvp{border:2px solid #e4bd55;background:#fff9e8;padding:20px;margin:0 0 22px;text-align:center;page-break-after:avoid}.pdf-mvp-label{font-weight:800;letter-spacing:1px;color:#94620a;font-size:12px}.pdf-mvp h2{font-size:24px;margin:10px 0 4px;color:#233047}.pdf-mvp p{margin:4px 0 10px}.pdf-mvp strong{display:inline-block;background:#fff;padding:8px 16px;border-radius:8px;color:#94620a;font-size:15px}@page{size:landscape;margin:12mm}@media print{body{padding:0}}
+.statistics-workspace-tabs{display:flex;gap:10px;flex-wrap:wrap;padding:10px 12px;margin:0 0 16px;background:var(--panel-bg,#fff);border:1px solid var(--border,#e4eaf2);border-radius:12px}
+.statistics-workspace-tabs button{min-height:42px;padding:0 20px;border:1px solid var(--border,#dfe6f0);border-radius:9px;background:transparent;color:var(--text,#34445c);font:700 11px 'DM Sans';cursor:pointer;transition:.15s}
+.statistics-workspace-tabs button:hover{border-color:#8db7ff;background:#f3f7ff;color:#1769dc}
+.statistics-workspace-tabs button.active{background:#2468e8;border-color:#2468e8;color:#fff;box-shadow:0 5px 13px #2468e833,inset 0 -2px 0 #174fb8}
+.statistics-workspace-tabs button:focus-visible{outline:3px solid #9bc2ff;outline-offset:2px}
+.theme-dark .statistics-workspace-tabs button:hover{background:#1b3151;border-color:#477bc4;color:#c4dcff}
+.theme-dark .statistics-workspace-tabs button.active{background:#2868d8;border-color:#4a83e8;color:#fff;box-shadow:0 5px 13px #0005,inset 0 -2px 0 #174a9c}
+
+.player-side-panel.home{border-top:3px solid #3478e8}.player-side-panel.away{border-top:3px solid #df6470}
+.player-side-panel.home .panel-head h2{color:#286bd0}.player-side-panel.away .panel-head h2{color:#c34b59}
+
+.video-analysis-workspace{display:flex;flex-direction:column;gap:14px}.video-analysis-intro .panel-head{align-items:flex-start}.video-analysis-stage{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(300px,.88fr);gap:14px;align-items:start}.video-court-mirror{min-width:0}.video-court-mirror .manual-court-layout{padding:0}.video-court-mirror .manual-court-layout .volleyball-court{min-height:330px}.video-court-mirror .manual-court-layout .player-grid{grid-template-rows:repeat(2,minmax(82px,1fr));gap:7px}.video-court-mirror .manual-court-layout .manual-player-box{min-height:72px}.video-court-mirror .court-libero-box{display:flex;flex-direction:column;align-items:center;gap:4px;margin:0 0 8px;padding:8px;border:1px solid var(--border,#dbe3ef);border-radius:8px;background:var(--panel-bg,#fff);color:var(--text,#34445c)}.video-court-mirror .court-libero-box small{font-size:8px;font-weight:800}.video-court-mirror .court-libero-box b{font-size:17px}.video-court-mirror .court-libero-box span{font-size:9px}.video-court-mirror .court-legend{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:9px;color:var(--muted,#718096)}.video-analysis-stage .analysis-video-player{max-height:520px}.video-analysis-stage .video-empty{min-height:300px}.video-upload-control{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 16px;border-radius:9px;background:#2468e8;color:#fff;font:700 11px 'DM Sans';cursor:pointer}.video-upload-control input{display:none}.video-file-name{display:inline-block;margin-left:12px;color:var(--muted,#718096);font-size:11px;overflow-wrap:anywhere}.video-analysis-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,1fr);gap:14px;align-items:start}.analysis-video-player{display:block;width:100%;max-height:520px;background:#101827;border-radius:9px}.video-empty{min-height:260px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;border:1px dashed var(--border,#dbe3ef);border-radius:10px;color:var(--muted,#718096);text-align:center}.video-empty span{font-size:32px;color:#2468e8}.video-empty b{color:var(--text,#34445c);font-size:13px}.video-empty small{font-size:10px}.video-note-form{display:flex;flex-direction:column;gap:9px}.video-note-form textarea{min-height:92px;width:100%;resize:vertical;border:1px solid var(--border,#dbe3ef);border-radius:8px;padding:10px;font:12px 'DM Sans';background:var(--panel-bg,#fff);color:var(--text,#34445c)}.video-note-form .primary-btn{align-self:flex-start}.video-note-list{display:flex;flex-direction:column;gap:8px;margin-top:14px}.video-note-item{display:grid;grid-template-columns:auto 1fr auto;align-items:start;gap:9px;padding:10px;border:1px solid var(--border,#e4eaf2);border-radius:8px}.video-note-item p{margin:2px 0;font-size:11px;line-height:1.5;overflow-wrap:anywhere}.video-note-time{border:0;border-radius:6px;background:#eaf1ff;color:#205dbb;padding:6px 8px;font:800 10px 'DM Sans';cursor:pointer}.video-analysis-hint{margin:0;color:var(--muted,#718096);font-size:10px}.theme-dark .video-note-time{background:#20385c;color:#b9d2ff}@media(max-width:900px){.video-analysis-grid,.video-analysis-stage{grid-template-columns:1fr}.video-file-name{display:block;margin:8px 0 0}}
+
+.video-analysis-stage-v2{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+.video-analysis-stage-court-only{grid-template-columns:minmax(0,1fr)}
+.video-analysis-left-column{display:flex;flex-direction:column;gap:14px;min-width:0}
+.video-analysis-stage-v2 .analysis-video-player{max-height:300px;min-height:180px;object-fit:contain}
+.video-analysis-stage-v2 .video-empty{min-height:190px}
+.video-analysis-stage-v2 .video-court-mirror{min-width:0}
+.video-lineup-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:9px;align-items:end;padding:12px;margin:0 0 14px;border:1px solid var(--border,#dbe3ef);border-radius:9px;background:var(--panel-bg,#fff)}
+.video-lineup-form label{display:flex;flex-direction:column;gap:5px;font-size:9px;font-weight:800;color:var(--muted,#718096)}
+.video-lineup-form input,.video-lineup-form select{height:36px;min-width:0;width:100%;border:1px solid var(--border,#dbe3ef);border-radius:7px;padding:6px 8px;background:var(--panel-bg,#fff);color:var(--text,#34445c);font:11px 'DM Sans'}
+.video-courts-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
+.video-mini-court{min-width:0;border-radius:10px;padding:9px;background:linear-gradient(135deg,#10243e,#1b3554);color:#fff}
+.video-mini-court-title{text-align:center;font-size:10px;font-weight:900;letter-spacing:.08em;margin-bottom:8px;overflow-wrap:anywhere}
+.video-mini-court-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(3,minmax(62px,1fr));gap:5px;padding:7px;border:2px solid rgba(255,255,255,.9);background:linear-gradient(135deg,#e7b979,#c98a4c)}
+.video-mini-court.away .video-mini-court-grid{background:linear-gradient(135deg,#d99b76,#b96f50)}
+.video-mini-player{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;border:1px solid rgba(255,255,255,.85);border-radius:5px;background:#ffffffd9;color:#24415f;text-align:center;padding:4px 2px}
+.video-mini-player small{font-size:7px;font-weight:800;line-height:1.2}.video-mini-player b{font-size:18px;line-height:1.1}
+.video-mini-court.away .video-mini-player{color:#584276}
+.video-mini-court-foot{text-align:center;font-size:8px;margin-top:7px;color:#e6edf8}
+.theme-dark .video-lineup-form{background:var(--panel-bg,#172235)}
+@media(max-width:900px){.video-analysis-stage-v2{grid-template-columns:1fr}.video-lineup-form{grid-template-columns:1fr 1fr}.video-lineup-form button{grid-column:1/-1}}
+@media(max-width:520px){.video-courts-row{grid-template-columns:1fr 1fr;gap:6px}.video-mini-court{padding:6px}.video-mini-court-grid{grid-template-rows:repeat(3,minmax(54px,1fr));gap:3px;padding:5px}.video-mini-player small{font-size:6px}.video-mini-player b{font-size:15px}}
+
+/* VOLLEYDATA v1.26.0 — Scoreboard dan input pemain tetap di atas, video kiri dan lapangan kanan. */
+/* VOLLEYDATA v1.25.5 — Video Analysis: lapangan kembali proporsional dan berorientasi vertikal (Home di atas, Away di bawah), tanpa mengubah Live Scouting. */
+/* VOLLEYDATA v1.25.2 — Scoreboard Video Analysis sticky seperti Live Scouting. */
+/* VOLLEYDATA v1.25.3 — Tambahkan kontrol set, reset, undo, dan switch sides di bawah scoreboard Video Analysis. */
+.video-manual-court-layout{padding:0!important}
+/* Portrait court: Home occupies the upper half, Away the lower half. Keep the full width so player slots remain easy to read and select. */
+.video-manual-court-layout .volleyball-court{height:510px!important;min-height:510px!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr) 14px minmax(0,1fr)!important;padding:10px!important;border-radius:10px!important;box-sizing:border-box!important}
+.video-manual-court-layout .court-half{min-width:0!important;min-height:0!important;padding:8px 10px!important;gap:5px!important}
+.video-manual-court-layout .court-half:before{inset:7px!important;border-width:1px!important}
+.video-manual-court-layout .court-half:after{top:auto!important;bottom:33.333%!important;left:7px!important;right:7px!important;width:auto!important;height:1px!important}
+.video-manual-court-layout .away-half:after{top:33.333%!important;bottom:auto!important;left:7px!important;right:7px!important}
+.video-manual-court-layout .court-team-label{padding:4px 9px!important;font-size:8px!important;letter-spacing:.6px!important}
+.video-manual-court-layout .player-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important;grid-template-rows:repeat(2,minmax(0,1fr))!important;gap:5px!important;padding:2px 0!important;min-height:0!important;flex:1 1 auto!important}
+.video-manual-court-layout .manual-player-box{min-width:0!important;min-height:0!important;height:auto!important;gap:3px!important;padding:4px 3px!important;border-radius:6px!important;box-shadow:0 2px 5px rgba(68,47,24,.12)!important;cursor:default!important}
+.video-manual-court-layout .manual-player-box small{padding:2px 4px!important;font-size:7px!important;letter-spacing:.15px!important;line-height:1.1!important}
+.video-manual-court-layout .manual-player-box b{font-size:17px!important}
+.video-manual-court-layout .manual-player-box span{font-size:7px!important;line-height:1.05!important}
+.video-manual-court-layout .court-net{margin:-10px 0!important;border-left:0!important;border-right:0!important;border-top:3px solid #f7fbff!important;border-bottom:3px solid #f7fbff!important;background:repeating-linear-gradient(90deg,rgba(255,255,255,.95) 0 2px,rgba(22,39,60,.55) 2px 5px),repeating-linear-gradient(0deg,transparent 0 5px,rgba(255,255,255,.75) 5px 7px)!important}
+.video-manual-court-layout .court-net span{transform:translate(-50%,-50%)!important;padding:4px 8px!important;font-size:7px!important;letter-spacing:1px!important}
+.video-court-fill-count{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:9px;color:var(--muted,#718096);font-size:9px;font-weight:700}
+@media(max-width:520px){.video-manual-court-layout .volleyball-court{height:460px!important;min-height:460px!important;padding:7px!important;grid-template-rows:minmax(0,1fr) 12px minmax(0,1fr)!important}.video-manual-court-layout .court-half{padding:6px 5px!important}.video-manual-court-layout .player-grid{grid-template-columns:repeat(3,minmax(0,1fr))!important;grid-template-rows:repeat(2,minmax(0,1fr))!important;gap:3px!important}.video-manual-court-layout .manual-player-box b{font-size:14px!important}.video-manual-court-layout .manual-player-box small{font-size:6px!important}.video-manual-court-layout .manual-player-box span{font-size:6px!important}}
+
+</style></head><body><header class="pdf-brand"><div class="pdf-brand-mark"><svg viewBox="0 0 64 64" role="img" aria-label="Logo bola voli"><circle cx="32" cy="32" r="27" fill="#1e4f91"/><path d="M13 19c12 1 22 8 26 19M31 6c-1 14 5 25 18 32M8 35c13-5 27-2 39 11M20 54c2-13 12-23 27-27" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M13 19c-3 5-5 10-5 16m23-29c7 0 13 3 18 7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg></div><div><h1>VOLLEYDATA</h1><p>VOLLEYBALL PERFORMANCE &amp; ANALYSIS SYSTEM</p><small>Laporan Analisis Pertandingan Bola Voli</small></div></header>${playerMatchStats.length?`<section class="pdf-mvp"><div class="pdf-mvp-label">🏆 MOST VALUABLE PLAYER · MVP MATCH</div><h2>${mvpPlayers.map(p=>p.player).join(" / ")}</h2><p>${mvpPlayers.map(p=>p.side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY")).filter((v,i,a)=>a.indexOf(v)===i).join(" · ")}</p><strong>${playerMatchStats[0].mvpScore} POIN MVP</strong></section>`:""}<div class="meta"><b>${homeName||teamNames[0]||"HOME"} vs ${awayName||teamNames[1]||"AWAY"}</b><br>Set tercatat: ${sets.length?sets.join(", "):"Belum ada"} · Total event: ${scoutEvents.length}<br>Diekspor: ${reportTimestamp}</div><h2>Ringkasan Set</h2><table><thead><tr><th>Set</th><th>Jumlah event</th><th>Event HOME</th><th>Event AWAY</th></tr></thead><tbody>${sets.map(set=>`<tr><td>${set}</td><td>${scoutEvents.filter(e=>e.set===set).length}</td><td>${scoutEvents.filter(e=>e.set===set&&e.side==="Home").length}</td><td>${scoutEvents.filter(e=>e.set===set&&e.side==="Away").length}</td></tr>`).join("")||"<tr><td colspan=\"4\">Belum ada event</td></tr>"}</tbody></table>${teamSection("Home")}${teamSection("Away")}<h2>Riwayat Live Scouting</h2><table><thead><tr><th>Set</th><th>Waktu</th><th>Tim</th><th>Pemain</th><th>Teknik</th><th>Hasil</th><th>Poin untuk</th></tr></thead><tbody>${scoutEvents.map(e=>`<tr><td>${e.set}</td><td>${e.time}</td><td>${e.side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY")}</td><td>${e.player}</td><td>${e.action}</td><td>${e.result}</td><td>${e.pointSide||"-"}</td></tr>`).join("")||"<tr><td colspan=\"7\">Belum ada event</td></tr>"}</tbody></table><p class="note">Persentase = keberhasilan dibagi total percobaan yang tercatat. Warna hijau/merah menunjukkan performa terbaik/terendah dalam tim masing-masing. Gunakan perintah Print pada jendela ini, lalu pilih Save as PDF.</p><script>window.onload=()=>setTimeout(()=>window.print(),350);</script></body></html>`);
+    popup.document.close();
+  };
+  const comingSoon = ["Reports"].includes(page);
+  const teamMatchStats = useMemo(() => {
+    const map = new Map<string, {side:"Home"|"Away";player:string;sets:Set<number>;serve:number;ace:number;attackAttempt:number;attackPoint:number;blockAttempt:number;blockPoint:number;receiveAttempt:number;receiveSuccess:number;setAttempt:number;setSuccess:number;digAttempt:number;digSuccess:number;defenseAttempt:number;defenseSuccess:number;errors:number;score:number;events:number}>();
+    for (const e of scoutEvents) {
+      const key = `${e.side}::${e.player}`;
+      if (!map.has(key)) map.set(key,{side:e.side,player:e.player,sets:new Set(),serve:0,ace:0,attackAttempt:0,attackPoint:0,blockAttempt:0,blockPoint:0,receiveAttempt:0,receiveSuccess:0,setAttempt:0,setSuccess:0,digAttempt:0,digSuccess:0,defenseAttempt:0,defenseSuccess:0,errors:0,score:0,events:0});
+      const st=map.get(key)!; st.sets.add(e.set); st.events++;
+      if(e.action==="Servis"){st.serve++;if(e.result==="Ace"){st.ace++;st.score+=3;}else if(e.result==="Error"){st.errors++;st.score--;}}
+      if(e.action==="Attack"){st.attackAttempt++;if(e.result==="Kill"){st.attackPoint++;st.score+=3;}else if(e.result==="Error"||e.result==="Blocked"){st.errors++;st.score--;}}
+      if(e.action==="Block"){st.blockAttempt++;if(e.result==="Point"){st.blockPoint++;st.score+=3;}else if(e.result==="Error"){st.errors++;st.score--;}}
+      if(e.action==="Receive"){st.receiveAttempt++;if(e.result==="Perfect"||e.result==="Positive"){st.receiveSuccess++;st.score+=e.result==="Perfect"?2:1;}else if(e.result==="Error"){st.errors++;st.score--;}}
+      if(e.action==="Set"){st.setAttempt++;if(e.result==="Good"){st.setSuccess++;st.score+=2;}else if(e.result==="Error"){st.errors++;st.score--;}}
+      if(e.action==="Dig"){st.digAttempt++;if(e.result==="Berhasil"){st.digSuccess++;st.score++;}else if(e.result==="Gagal"){st.errors++;st.score--;}}
+      if(e.action==="Defense"){st.defenseAttempt++;if(e.result==="Berhasil"){st.defenseSuccess++;st.score++;}else if(e.result==="Gagal"){st.errors++;st.score--;}}
+      if(e.action==="Unforced Error"&&e.result==="Error"){st.errors++;st.score--;}
+    }
+    for (const side of ["Home","Away"] as const) {
+      for (const player of scoutingRoster(side)) {
+        const label=playerLabel(player); const key=`${side}::${label}`;
+        if(!map.has(key)) map.set(key,{side,player:label,sets:new Set(),serve:0,ace:0,attackAttempt:0,attackPoint:0,blockAttempt:0,blockPoint:0,receiveAttempt:0,receiveSuccess:0,setAttempt:0,setSuccess:0,digAttempt:0,digSuccess:0,defenseAttempt:0,defenseSuccess:0,errors:0,score:0,events:0});
+      }
+    }
+    return [...map.values()];
+  },[scoutEvents,players,homeName,awayName]);
+
+  // Siklus Libero–MD sesuai rotasi enam posisi:
+  // 1) Saat MD yang sedang digantikan Libero berada di P5 lalu rotasi,
+  //    MD tersebut kembali masuk di P4 dan Libero keluar.
+  // 2) MD yang berada di P2 pada rotasi yang sama berpindah ke P1.
+  // 3) Ketika tim itu kehilangan reli/servis, Libero masuk menggantikan MD P1.
+  // Siklus ini berulang setiap kali MD pengganti Libero berputar dari P5 ke P4.
+  // Fungsi yang sama dipakai untuk HOME dan AWAY; seluruh lineup, libero, target,
+  // serta target tertunda dipilih berdasarkan parameter side agar kedua tim independen.
+  const rotateLineup = (side:"Home"|"Away") => {
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const activeTarget = getActiveLiberoTarget(side);
+    const activeIndex = activeTarget ? lineup.findIndex(v => v === activeTarget) : -1;
+    const liberoReturnsAtP4 = activeIndex === 4 && !!getLiberoPlayer(side);
+    // Pemain yang saat ini di P2 akan bergerak ke P1 setelah rotasi.
+    const nextMiddleBlockerAtP1 = lineup[1] && isMDLabel(lineup[1]) ? lineup[1] : "";
+    const nextLineup = lineup.length === 6 ? [...lineup.slice(1), lineup[0]] : lineup;
+    (side === "Home" ? setHomeLineup : setAwayLineup)(nextLineup);
+
+    if (liberoReturnsAtP4) {
+      // MD lama kembali ke lapangan di P4; Libero kembali ke kotak luar.
+      (side === "Home" ? setHomeLiberoTarget : setAwayLiberoTarget)("");
+      // MD dari P2 kini berada di P1 dan menjadi pasangan pengganti berikutnya.
+      (side === "Home" ? setHomePendingLiberoTarget : setAwayPendingLiberoTarget)(nextMiddleBlockerAtP1);
+      setScoutLog(old => [`ROTASI ${side}: MD ${playerNumberLabel(activeTarget)} kembali di P4, Libero keluar${nextMiddleBlockerAtP1 ? `; MD ${playerNumberLabel(nextMiddleBlockerAtP1)} di P1 menunggu digantikan Libero saat tim kehilangan servis` : "; MD di P2 tidak terdeteksi, pergantian Libero berikutnya menunggu MD di P1"}`, ...old]);
+    }
+    setRotationAnimationSide(side);
+    window.setTimeout(() => setRotationAnimationSide(current => current === side ? null : current), 720);
+  };
+  // Satu jalur pembaruan poin dipakai oleh input poin manual, scouting, dan kode analisis.
+  // Pergantian Libero–MD diterapkan simetris untuk HOME maupun AWAY sesuai tim servis.
+  const awardPoint = (pointSide:"Home"|"Away") => {
+    setScoreHistory(history => [...history, {home:homeScore, away:awayScore, servingSide, homeLineup:[...homeLineup], awayLineup:[...awayLineup],homeLiberoTarget,awayLiberoTarget,homePendingLiberoTarget,awayPendingLiberoTarget}]);
+    if (pointSide === "Home") setHomeScore(value => value + 1); else setAwayScore(value => value + 1);
+    if (pointSide !== servingSide) {
+      // Tim yang baru kehilangan reli adalah tim yang sedang servis. Jika MD hasil
+      // rotasi sebelumnya berada di posisi 1, Libero masuk menggantikannya; MD itu
+      // ditampilkan di kotak luar. Tim servis tidak ikut rotasi pada reli ini.
+      const pending = servingSide === "Home" ? homePendingLiberoTarget : awayPendingLiberoTarget;
+      if (pending) {
+        // Tim yang baru kehilangan servis tidak berotasi, tetapi Libero langsung
+        // masuk menggantikan MD yang kini berada di P1. MD kembali ke kotak luar.
+        (servingSide === "Home" ? setHomeLiberoTarget : setAwayLiberoTarget)(pending);
+        (servingSide === "Home" ? setHomePendingLiberoTarget : setAwayPendingLiberoTarget)("");
+        setScoutLog(old => [`LIBERO MASUK: ${playerNumberLabel(getLiberoPlayer(servingSide))} menggantikan MD ${playerNumberLabel(pending)} di P1`, ...old]);
+      }
+      rotateLineup(pointSide);
+      setServingSide(pointSide);
+    }
+  };
+  const recordTechnique = () => {
+    if (!scoutPlayer) return;
+    const otherSide = scoutSide === "Home" ? "Away" : "Home";
+    let pointSide: "Home" | "Away" | null = null;
+    if (scoutAction === "Servis" && scoutResult === "Ace") pointSide = scoutSide;
+    else if (scoutAction === "Servis" && scoutResult === "Error") pointSide = otherSide;
+    else if ((scoutAction === "Receive" && scoutResult === "Error") || (scoutAction === "Set" && scoutResult === "Error") || (scoutAction === "Attack" && (scoutResult === "Error" || scoutResult === "Blocked")) || (scoutAction === "Block" && scoutResult === "Error") || (scoutAction === "Dig" && scoutResult === "Gagal") || (scoutAction === "Defense" && scoutResult === "Gagal") || (scoutAction === "Unforced Error" && scoutResult === "Error")) pointSide = otherSide;
+    else if (scoutAction === "Attack" && scoutResult === "Kill") pointSide = scoutSide;
+    else if (scoutAction === "Block" && scoutResult === "Point") pointSide = scoutSide;
+    const time = new Date().toLocaleTimeString();
+    const eventData = {id:Date.now(),side:scoutSide,player:scoutPlayer,action:scoutAction,result:scoutResult,set:setNumber,time,pointSide};
+    setScoutEvents(old=>[eventData,...old]);
+    let event = `${scoutSide} · ${scoutPlayer} · ${scoutAction} · ${scoutResult} · Set ${setNumber} · ${time}`;
+    if (pointSide) {
+      awardPoint(pointSide);
+      if (pointSide !== servingSide) event += ` · ROTASI ${pointSide} · SERVIS BERPINDAH`;
+      event += ` · POIN ${pointSide === "Home" ? homeName : awayName} +1`;
+    }
+    setScoutLog(l => [event, ...l]);
+    setNotice(pointSide ? `Poin otomatis untuk ${pointSide === "Home" ? homeName : awayName}.` : `Teknik ${scoutAction} berhasil dicatat tanpa perubahan skor.`);
+  };
+  const analysisCodeGroups = [
+    {title:"1. SERVIS",items:[{code:"S+",label:"Service Ace",detail:"Servis langsung menghasilkan poin",action:"Servis",result:"Ace"},{code:"S",label:"Service Masuk",detail:"Servis berhasil masuk dan dimainkan lawan",action:"Servis",result:"Berhasil"},{code:"S-",label:"Service Error",detail:"Servis keluar, menyangkut net, atau pelanggaran service",action:"Servis",result:"Error"}]},
+    {title:"2. RECEIVE",items:[{code:"R3",label:"Excellent",detail:"Bola diterima sempurna sehingga setter memiliki banyak pilihan serangan",action:"Receive",result:"Perfect"},{code:"R2",label:"Good",detail:"Bola dapat diumpan, tetapi pilihan serangan terbatas",action:"Receive",result:"Positive"},{code:"R1",label:"Poor",detail:"Bola sulit dikontrol dan tidak memungkinkan serangan terencana",action:"Receive",result:"Negative"},{code:"R0",label:"Error",detail:"Receive gagal dan menghasilkan poin untuk lawan",action:"Receive",result:"Error"}]},
+    {title:"3. SET / TOS (UMPAN)",items:[{code:"T3",label:"Umpan sangat baik",detail:"Memudahkan penyerang",action:"Set",result:"Good"},{code:"T2",label:"Umpan baik",detail:"Tetapi kurang ideal",action:"Set",result:"Positive"},{code:"T1",label:"Umpan kurang baik",detail:"Menyulitkan penyerang",action:"Set",result:"Negative"},{code:"T0",label:"Umpan gagal",detail:"Umpan gagal atau error",action:"Set",result:"Error"}]},
+    {title:"4. ATTACK",items:[{code:"A+",label:"Kill",detail:"Spike langsung menghasilkan poin",action:"Attack",result:"Kill"},{code:"A",label:"Rally",detail:"Spike masuk dan permainan berlanjut",action:"Attack",result:"Berhasil"},{code:"AB",label:"Blocked",detail:"Spike diblok lawan dan langsung menghasilkan poin untuk lawan",action:"Attack",result:"Blocked"},{code:"A-",label:"Error",detail:"Spike keluar, menyangkut net, atau pelanggaran serangan",action:"Attack",result:"Error"}]},
+    {title:"5. BLOK",items:[{code:"B+",label:"Block point",detail:"Block menghasilkan poin langsung",action:"Block",result:"Point"},{code:"B",label:"Block touch",detail:"Block menyentuh bola dan permainan berlanjut",action:"Block",result:"Touch"},{code:"B-",label:"Block error",detail:"Block error, misalnya menyentuh net",action:"Block",result:"Error"}]},
+    {title:"6. DIG / DEFENSE",items:[{code:"D3",label:"Defense sempurna",detail:"Bola mudah diumpan setter",action:"Dig",result:"Berhasil"},{code:"D2",label:"Defense berhasil",detail:"Tetapi kurang terarah",action:"Defense",result:"Berhasil"},{code:"D1",label:"Bola terselamatkan",detail:"Tetapi sulit dikontrol",action:"Dig",result:"Berhasil"},{code:"D0",label:"Defense gagal",detail:"Gagal saat ada peluang wajar untuk menyelamatkan bola",action:"Defense",result:"Gagal"}]}
+  ];
+  const analysisCodeOptions = [
+    {code:"S+",label:"Service Ace",detail:"Servis langsung menghasilkan poin",action:"Servis",result:"Ace"},
+    {code:"S",label:"Service Masuk",detail:"Servis berhasil masuk dan dimainkan lawan",action:"Servis",result:"Berhasil"},
+    {code:"S-",label:"Service Error",detail:"Servis keluar, menyangkut net, atau pelanggaran servis",action:"Servis",result:"Error"},
+    {code:"R3",label:"Excellent",detail:"Receive sempurna",action:"Receive",result:"Perfect"},{code:"R2",label:"Good",detail:"Receive baik, pilihan serangan terbatas",action:"Receive",result:"Positive"},{code:"R1",label:"Poor",detail:"Receive sulit dikontrol",action:"Receive",result:"Negative"},{code:"R0",label:"Error",detail:"Receive gagal",action:"Receive",result:"Error"},
+    {code:"T3",label:"Set sangat baik",detail:"Memudahkan penyerang",action:"Set",result:"Good"},{code:"T2",label:"Set baik",detail:"Kurang ideal",action:"Set",result:"Positive"},{code:"T1",label:"Set kurang baik",detail:"Menyulitkan penyerang",action:"Set",result:"Negative"},{code:"T0",label:"Set error",detail:"Umpan gagal",action:"Set",result:"Error"},
+    {code:"A+",label:"Kill",detail:"Spike langsung menghasilkan poin",action:"Attack",result:"Kill"},{code:"A",label:"Rally",detail:"Spike masuk, rally berlanjut",action:"Attack",result:"Berhasil"},{code:"AB",label:"Blocked",detail:"Spike diblok dan lawan mendapat poin",action:"Attack",result:"Blocked"},{code:"A-",label:"Attack Error",detail:"Serangan keluar/net/pelanggaran",action:"Attack",result:"Error"},
+    {code:"B+",label:"Block Point",detail:"Blok menghasilkan poin",action:"Block",result:"Point"},{code:"B",label:"Block Touch",detail:"Blok menyentuh bola, rally berlanjut",action:"Block",result:"Touch"},{code:"B-",label:"Block Error",detail:"Kesalahan blok, misalnya menyentuh net",action:"Block",result:"Error"},
+    {code:"D3",label:"Defense sempurna",detail:"Bola mudah diumpan setter",action:"Dig",result:"Berhasil"},{code:"D2",label:"Defense berhasil",detail:"Defense kurang terarah",action:"Defense",result:"Berhasil"},{code:"D1",label:"Bola terselamatkan",detail:"Sulit dikontrol",action:"Dig",result:"Berhasil"},{code:"D0",label:"Defense gagal",detail:"Gagal menyelamatkan bola",action:"Defense",result:"Gagal"}
+  ];
+  const getTeamCode = (side:"Home"|"Away") => {
+    const homeLabel=(homeName||teamNames[0]||"HOME").trim();
+    const awayLabel=(awayName||teamNames[1]||"AWAY").trim();
+    const clean=(value:string)=>value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Za-z]/g,"").toUpperCase();
+    const own=clean(side==="Home"?homeLabel:awayLabel)|| (side==="Home"?"HOME":"AWAY");
+    const other=clean(side==="Home"?awayLabel:homeLabel)|| (side==="Home"?"AWAY":"HOME");
+    if(own[0]!==other[0]) return own[0];
+    if(own.slice(0,2)!==other.slice(0,2)) return own.slice(0,2);
+    if(own.slice(0,3)!==other.slice(0,3)) return own.slice(0,3);
+    return side==="Home"?"H":"A";
+  };
+  const recordAnalysisCode = (rawCode=analysisCodeDraft) => {
+    // Terima satu kode atau beberapa kode dalam satu rally, dipisahkan koma.
+    const tokens=rawCode.toUpperCase().split(",").map(value=>value.trim().replace(/\s+/g,"" )).filter(Boolean);
+    if(!tokens.length){setNotice("Masukkan kode analisis terlebih dahulu.");return;}
+    const prefixes=[{side:"Home" as const,code:getTeamCode("Home")},{side:"Away" as const,code:getTeamCode("Away")}].sort((a,b)=>b.code.length-a.code.length);
+    const parsed:{normalized:string;side:"Home"|"Away";player:string;action:string;result:string;label:string;pointSide:"Home"|"Away"|null}[]=[];
+    for(const normalized of tokens){
+      const matchedPrefix=prefixes.find(entry=>normalized.startsWith(entry.code));
+      const remainder=matchedPrefix?normalized.slice(matchedPrefix.code.length):"";
+      const match=matchedPrefix?remainder.match(/^(\d{1,2})(S\+|S-|S|R[0-3]|T[0-3]|A\+|A-|A|AB|B\+|B-|B|D[0-3])$/):null;
+      if(!match){setNotice(`Kode ${normalized} tidak valid. Pisahkan beberapa kode dengan koma. Contoh: ${getTeamCode("Home")}3S+,${getTeamCode("Away")}7R3.`);return;}
+      const side=matchedPrefix!.side;
+      const [,jerseyText,code]=match;
+      const jersey=Number(jerseyText);
+      const item=analysisCodeOptions.find(x=>x.code===code);
+      if(!item){setNotice(`Kode teknik ${code} tidak dikenali.`);return;}
+      const teamName=side==="Home"?(homeName||teamNames[0]):(awayName||teamNames[1]);
+      const rosterPlayer=players.find(p=>p.team===teamName&&p.no===jersey);
+      const lineup=side==="Home"?homeLineup:awayLineup;
+      const courtPlayer=lineup.find(v=>v.startsWith(`#${jersey} ·`));
+      const specialPlayer=[getExternalPlayer(side)].find(v=>v.startsWith(`#${jersey} ·`));
+      const player=rosterPlayer?playerLabel(rosterPlayer):(courtPlayer||specialPlayer||"");
+      if(!player){setNotice(`Nomor punggung ${jersey} tidak ditemukan pada roster atau susunan lapangan ${side.toUpperCase()}. Periksa tim dan nomor punggung.`);return;}
+      const otherSide: "Home"|"Away"=side==="Home"?"Away":"Home";
+      let pointSide: "Home"|"Away"|null=null;
+      if(["S+","A+","B+"].includes(code)) pointSide=side;
+      else if(["S-","R0","T0","AB","A-","B-","D0"].includes(code)) pointSide=otherSide;
+      parsed.push({normalized,side,player,action:item.action,result:item.result,label:item.label,pointSide});
+    }
+    const scoringEvents=parsed.filter(event=>event.pointSide!==null);
+    if(scoringEvents.length>1){setNotice("Dalam satu rangkaian rally, masukkan satu kode akhir yang menghasilkan poin saja. Kode lainnya dicatat sebagai proses rally.");return;}
+    const time=new Date().toLocaleTimeString();
+    const eventData=parsed.map((event,index)=>({id:Date.now()+index,side:event.side,player:event.player,action:event.action,result:event.result,code:event.normalized,set:setNumber,time,pointSide:event.pointSide}));
+    setScoutEvents(old=>[...eventData,...old]);
+    const pointSide=scoringEvents[0]?.pointSide??null;
+    const logs=parsed.map(event=>`${event.normalized} · ${event.side} · ${event.player} · ${event.label} · Set ${setNumber} · ${time}`);
+    if(pointSide){
+      awardPoint(pointSide);
+      if(pointSide!==servingSide) logs[logs.length-1]+=` · ROTASI ${pointSide} · SERVIS BERPINDAH`;
+      logs[logs.length-1]+= ` · POIN ${pointSide==="Home"?homeName||"Home":awayName||"Away"} +1`;
+    }
+    setScoutLog(old=>[...logs.reverse(),...old]);
+    setAnalysisCodeDraft("");
+    setNotice(parsed.length>1?`${parsed.length} kode berhasil dicatat dalam satu rally${pointSide?`; poin otomatis untuk ${pointSide}`:"; rally berlanjut tanpa perubahan skor"}.`:`Kode ${parsed[0].normalized} tercatat untuk ${parsed[0].player}${pointSide?`; poin otomatis untuk ${pointSide}`:"; rally berlanjut tanpa perubahan skor"}.`);
+  };
+  const undoScore = () => {
+    if (!scoreHistory.length) return;
+    const previous = scoreHistory[scoreHistory.length - 1];
+    setHomeScore(previous.home);
+    setAwayScore(previous.away);
+    setServingSide(previous.servingSide);
+    setHomeLineup(previous.homeLineup);
+    setAwayLineup(previous.awayLineup);
+    setHomeLiberoTarget(previous.homeLiberoTarget);
+    setAwayLiberoTarget(previous.awayLiberoTarget);
+    setHomePendingLiberoTarget(previous.homePendingLiberoTarget);
+    setAwayPendingLiberoTarget(previous.awayPendingLiberoTarget);
+    setScoreHistory(scoreHistory.slice(0, -1));
+  };
+
+  return <div className={`app theme-${theme}`}>
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">V</div><div><b>VOLLEY<span>DATA</span></b><small>VOLLEYBALL PERFORMANCE</small></div></div>
+      <div className="side-label">WORKSPACE</div>
+      <nav>{nav.map(item => <button key={item.label} className={page === item.label ? "nav-item active" : "nav-item"} onClick={() => setPage(item.label)}><span className="nav-icon">{item.icon}</span>{item.label}{item.label === "Live Scouting" && <i className="live-dot"/>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="status"><span/> SYSTEM ONLINE</div><small>VOLLEYDATA · VERSION 0.1</small></div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="crumb">VOLLEYDATA <span>/</span> <b>{page}</b></div><div className="top-right"><span className="date">PERFORMANCE MANAGEMENT</span><button className="theme-toggle" onClick={() => setTheme(t => t === "light" ? "dark" : "light")} aria-label={theme === "light" ? "Aktifkan mode gelap" : "Aktifkan mode terang"}><span className="theme-toggle-icon">{theme === "light" ? "☾" : "☀"}</span><span>{theme === "light" ? "Dark mode" : "Light mode"}</span><i className="theme-switch"><b/></i></button><div className="avatar">VD</div></div></header>
+      <section className="content">
+        <div className="heading-row"><div><div className="eyebrow">VOLLEYBALL ANALYTICS PLATFORM</div><h1>{pageTitle}</h1>{page !== "Roster Pemain" && <p className="subheading">{page === "Dashboard" ? "Monitor teams, athletes, and performance in one workspace." : `Manage and review ${page.toLowerCase()} data.`}</p>}</div>{page !== "Roster Pemain" && <div className="heading-actions"><button className="outline-btn" onClick={() => setNotice("Data VOLLEYDATA v0.1 siap dikelola.")}>↻ Refresh</button>{page !== "Video Analysis" && <button className="primary-btn" onClick={() => setNotice("Fitur tersedia pada modul terkait.")}>＋ Add New</button>}</div>}</div>
+        {notice && <div className="notice" onClick={() => setNotice("")}>{notice} <b>×</b></div>}
+        {page === "Dashboard" && <div className="dashboard-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Dashboard menampilkan data yang benar-benar tersimpan di VOLLEYDATA. Riwayat dan statistik pertandingan akan muncul setelah pertandingan selesai dianalisis dan disimpan.</div>
+          <div className="stats-grid dashboard-kpis">
+            <Stat label="TOTAL TIM TERDAFTAR" value={String(teamNames.filter(t => !["Home", "Away"].includes(t.trim())).length).padStart(2,"0")} change="Tim yang sudah diberi nama" icon="◈"/>
+            <Stat label="TOTAL ATLET" value={String(players.length).padStart(2,"0")} change="Profil atlet tersimpan" icon="♙"/>
+            <Stat label="JUMLAH PERTANDINGAN" value="00" change="Belum ada pertandingan tersimpan" icon="▤"/>
+            <Stat label="SESI SCOUTING" value="00" change="Belum ada sesi tersimpan" icon="◎"/>
+          </div>
+          <div className="dashboard-main-grid">
+            <div className="panel dashboard-schedule">
+              <div className="panel-head"><div><h2>Jadwal Pertandingan Berikutnya</h2><p>Agenda pertandingan yang sudah ditambahkan</p></div><span className="schedule-badge">UPCOMING</span></div>
+              <div className="empty-team-state"><div>▣</div><h3>Belum ada jadwal pertandingan</h3><p>Jadwal akan ditampilkan di sini jika sudah tersedia.</p></div>
+              <button className="dashboard-action" onClick={() => setPage("Video Analysis")}>Buka video analisis <b>→</b></button>
+            </div>
+            <div className="panel dashboard-results">
+              <div className="panel-head"><div><h2>Hasil Pertandingan Terakhir</h2><p>Riwayat hasil analisis pertandingan</p></div><button className="text-btn" onClick={() => setPage("Video Analysis")}>Video analisis →</button></div>
+              <div className="empty-team-state"><div>▤</div><h3>Belum ada riwayat pertandingan</h3><p>Hasil pertandingan akan muncul setelah sesi scouting diselesaikan dan disimpan.</p></div>
+            </div>
+          </div>
+          <div className="dashboard-main-grid dashboard-lower-grid">
+            <div className="panel performance-panel">
+              <div className="panel-head"><div><h2>Grafik Perkembangan Performa Tim</h2><p>Tren performa berdasarkan pertandingan yang tersimpan</p></div><span className="chart-period">BELUM ADA DATA</span></div>
+              <div className="empty-team-state"><div>⌁</div><h3>Grafik belum tersedia</h3><p>Grafik akan terbentuk otomatis setelah tersedia data dari beberapa pertandingan.</p></div>
+            </div>
+            <div className="panel match-summary-panel">
+              <div className="panel-head"><div><h2>Ringkasan Statistik Pertandingan</h2><p>Akumulasi dari hasil scouting yang tersimpan</p></div><button className="text-btn" onClick={() => {setStatisticsTab("Team Statistics");setPage("Statistik");}}>Detail →</button></div>
+              <div className="summary-stat"><div><span className="summary-icon attack-icon">↗</span><span><b>Attack Point</b><small>Poin serangan</small></span></div><strong>0</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon serve-icon">●</span><span><b>Service Ace</b><small>Poin langsung servis</small></span></div><strong>0</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon block-icon">▥</span><span><b>Block Point</b><small>Poin blok</small></span></div><strong>0</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon error-icon">!</span><span><b>Total Error</b><small>Kesalahan sendiri</small></span></div><strong>0</strong></div>
+              <button className="dashboard-action" onClick={() => {setStatisticsTab("Match Analysis");setPage("Statistik");}}>Buka analisis pertandingan <b>→</b></button>
+            </div>
+          </div>
+          <div className="panel dashboard-quick-panel"><div className="panel-head"><div><h2>Akses Cepat</h2><p>Buka modul yang sering digunakan</p></div></div><div className="dashboard-quick-links">
+            <button onClick={() => setPage("Roster Pemain")}><span>◈</span><b>Manajemen Tim</b><i>→</i></button>
+            <button onClick={() => setPage("Roster Pemain")}><span>♙</span><b>Database Atlet</b><i>→</i></button>
+            <button onClick={() => setPage("Live Scouting")}><span>◎</span><b>Live Scouting</b><i>→</i></button>
+            <button onClick={() => setPage("Reports")}><span>▱</span><b>Laporan</b><i>→</i></button>
+          </div></div>
+        </div>}
+        {page === "Roster Pemain" && <div className="teams-workspace">
+          <div className="team-roster-grid">{teamNames.map((team,idx)=>{const roster=teamRoster(team);const storedRows=teamRows[team]||[];const hasDraft=storedRows.some(row=>row.name.trim()||row.no>0||row.added);const baseRows=hasDraft?storedRows:roster.map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti"}));const lastFilled=baseRows.reduce((last,row,index)=>row.name.trim()||row.no>0||row.added?index+1:last,0);const visibleCount=Math.min(25,Math.max(6,roster.length,lastFilled));const rows=Array.from({length:visibleCount},(_,i)=>baseRows[i]||({team,no:0,name:"",pos:"OH",role:"Inti" as const}));const ready=roster.length>=6;return <section className="panel team-roster-card" key={team}><div className="team-card-top"><div className={`team-card-mark ${idx%2===0?"blue":"purple"}`}>{idx===0?"H":"A"}</div><div className="team-card-title"><label className="team-name-field"><span>{idx===0?"TIM HOME":"TIM AWAY"}</span><input key={team} defaultValue={team} aria-label={`Nama tim ${team}`} onBlur={e=>renameTeam(team,e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter") e.currentTarget.blur();}} /></label><p>Masukkan nomor punggung, nama, dan posisi pemain.</p></div><div className="roster-card-actions"><span className={ready?"tag":"roster-warning"}>{ready?"SIAP DIANALISIS":"MINIMAL 6 PEMAIN"}</span><button type="button" className="roster-add-btn" title="Tambahkan tepat satu baris baru di bagian paling bawah tabel" onClick={()=>addTeamRow(team)} disabled={visibleCount>=25}>＋ Tambah 1 Baris Pemain</button></div></div><div className="roster-progress"><div><b>{rows.filter(row=>row.name.trim()&&row.no>=0).length}/25 terisi</b><span>{rows.filter(row=>row.name.trim()).length<6?`Perlu ${6-rows.filter(row=>row.name.trim()).length} pemain lagi`:"Minimal pemain terpenuhi"}</span></div><i><b style={{width:`${Math.min(rows.filter(row=>row.name.trim()).length/25*100,100)}%`}}/></i></div><div className="roster-table-wrap roster-edit-wrap"><table><thead><tr><th>NO. PUNGGUNG</th><th>NAMA PEMAIN</th><th>POSISI</th><th>PERAN</th><th>AKSI</th></tr></thead><tbody>{rows.map((row,i)=><tr key={`${team}-${i}`}><td><input className="roster-input roster-number" type="number" min="0" max="99" value={row.no||""} placeholder="No." onChange={e=>updateTeamRow(team,i,"no",e.target.value)}/></td><td><input className="roster-input" value={row.name} placeholder={`Nama pemain ${i+1}`} onChange={e=>updateTeamRow(team,i,"name",e.target.value)}/></td><td><select className="roster-input roster-position" value={row.pos} onChange={e=>updateTeamRow(team,i,"pos",e.target.value)}><option value="OH">OH</option><option value="OP">OP</option><option value="S">S</option><option value="L">L</option><option value="MD">MD</option></select></td><td><select className="roster-input roster-role-select" value={row.role||"Inti"} onChange={e=>updateTeamRow(team,i,"role",e.target.value)}><option value="Inti">Inti</option><option value="Libero">Libero</option><option value="Cadangan">Cadangan</option></select></td><td><button type="button" className="roster-delete-btn" title="Hapus pemain" onClick={()=>deleteRosterPlayer(team,i)} disabled={!row.name.trim()&&!row.no}>Hapus</button></td></tr>)}</tbody></table></div><div className="team-card-footer"><span>{roster.length} pemain tersimpan · {visibleCount}/25 baris ditampilkan</span><button className="row-save-btn roster-save-all" type="button" onClick={()=>saveTeamRoster(team)}>✓ Simpan Pemain</button></div></section>})}</div>
+          {teamNames.length===0&&<div className="panel empty-team-state"><div>◈</div><h3>Belum ada roster pemain</h3><p>Buat Tim Home dan Tim Away terlebih dahulu untuk mulai mengisi daftar pemain.</p></div>}
+        </div>}
+        {page === "Video Analysis" && <div className="video-analysis-workspace">
+          <div className="video-analysis-fixed-top">
+              <div className="video-lineup-disclosure">
+                <button type="button" className="video-lineup-toggle" aria-expanded={showVideoPlayerForm} onClick={()=>{if(!showVideoPlayerForm)setVideoLineupDraft({Home:Array.from({length:7},(_,i)=>String(videoLineups.Home[i+1]||"")),Away:Array.from({length:7},(_,i)=>String(videoLineups.Away[i+1]||""))});setShowVideoPlayerForm(v=>!v);}}>
+                  <span><b>♙ Pemain yang Akan Bertanding</b><small>Atur nomor punggung Home dan Away sebelum mengisi lapangan</small></span><strong>{showVideoPlayerForm?"Tutup ▲":"Atur Pemain ▼"}</strong>
+                </button>
+                {showVideoPlayerForm&&<div className="video-lineup-number-panel">
+                  {(["Home","Away"] as const).map(side=><section className={`video-lineup-number-team ${side.toLowerCase()}`} key={side}>
+                    <h3>{side==="Home"?(videoHomeTeam||"TIM HOME"):(videoAwayTeam||"TIM AWAY")}</h3>
+                    <div className="video-lineup-number-grid">{[0,1,2,3,4,5].map((slot)=><label key={`${side}-${slot}`}><span>{slot+1}</span><input aria-label={`${side} nomor pemain posisi ${slot+1}`} type="number" min="0" max="99" inputMode="numeric" placeholder="No." value={videoLineupDraft[side][slot]} onChange={e=>setVideoLineupDraft(old=>({...old,[side]:old[side].map((v,i)=>i===slot?e.target.value:v)}))}/></label>)}</div>
+                    <div className="video-lineup-reserve"><span>Pemain Pengganti</span><input aria-label={`${side} nomor pemain pengganti`} type="number" min="0" max="99" inputMode="numeric" placeholder="No." value={videoLineupDraft[side][6]} onChange={e=>setVideoLineupDraft(old=>({...old,[side]:old[side].map((v,i)=>i===6?e.target.value:v)}))}/></div>
+                  </section>)}
+                  <div className="video-lineup-draft-actions"><button type="button" className="outline-btn" onClick={()=>setShowVideoPlayerForm(false)}>Batal</button><button type="button" className="primary-btn" onClick={()=>{const next={Home:{} as Record<number,string>,Away:{} as Record<number,string>};(["Home","Away"] as const).forEach(side=>videoLineupDraft[side].forEach((value,index)=>{const no=value.trim();if(no)next[side][index+1]=no;}));setVideoLineups(next);setShowVideoPlayerForm(false);setNotice("Nomor punggung pemain Video Analysis berhasil disimpan.");}}>✓ Simpan Susunan Pemain</button></div>
+                </div>}
+              </div>
+              <div className="panel scout-score-panel compact-score-panel video-analysis-scoreboard">
+                <div className="scout-topline"><div><h2>Scoreboard</h2></div><span className="live-pill"><i/> VIDEO ANALYSIS</span></div>
+                <div className="scoreboard compact-scoreboard">
+                  <div className="score-team home-score"><select className="video-score-team-select" aria-label="Pilih tim Home untuk Video Analysis" value={videoHomeTeam} onChange={e=>setVideoHomeTeam(e.target.value)}><option value="">Pilih Tim Home</option>{teamNames.filter(t=>t!==videoAwayTeam).map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{homeScore}</strong></div>
+                  <div className="score-middle"><span>SET</span><b>{setNumber}</b><small>VS</small><small className="serve-indicator">SERVIS: {servingSide}</small></div>
+                  <div className="score-team away-score"><select className="video-score-team-select" aria-label="Pilih tim Away untuk Video Analysis" value={videoAwayTeam} onChange={e=>setVideoAwayTeam(e.target.value)}><option value="">Pilih Tim Away</option>{teamNames.filter(t=>t!==videoHomeTeam).map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{awayScore}</strong></div>
+                </div>
+                <div className="scout-toolbar video-analysis-score-toolbar">
+                  <label>SET <select value={setNumber} onChange={e=>setSetNumber(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+                  <button className="outline-btn" onClick={()=>{setLastScore(null);setHomeScore(0);setAwayScore(0);setScoreHistory([]);setHomeLiberoTarget(null);setAwayLiberoTarget(null);setHomePendingLiberoTarget("");setAwayPendingLiberoTarget("");setScoutLog([]);setScoutEvents([]);setServingSide("Home");}}>↺ Reset Score</button>
+                  <button className="outline-btn" disabled={!scoreHistory.length} onClick={()=>{undoScore();setScoutLog(l=>["Undo poin otomatis terakhir",...l]);}}>↶ Undo Point</button>
+                  <button className="outline-btn" onClick={()=>{setHomeScore(awayScore);setAwayScore(homeScore);setScoutLog(l=>["Pergantian sisi lapangan",...l]);}}>⇄ Switch Sides</button>
+                </div>
+              </div>
+          </div>
+          <div className="video-analysis-stage video-analysis-stage-v2 video-analysis-stage-court-only video-analysis-two-column video-analysis-stage-two-column">
+            <section className="panel video-analysis-source-panel">
+              <div className="panel-head"><div><h2>Video Analysis</h2><p>Masukkan tautan YouTube, Vimeo, tautan embed Vidio, atau pilih file video dari perangkat.</p></div><span className="count">VIDEO REVIEW</span></div>
+              <label className="video-analysis-url-label">TAUTAN VIDEO
+                <input className="video-analysis-url-input" type="url" value={analysisVideoUrl} onChange={e=>setAnalysisVideoUrl(e.target.value)} placeholder="Tempel tautan YouTube / Vimeo / embed Vidio / MP4" onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();setAnalysisVideoLocalUrl("");setAnalysisVideoName("load");}}}/>
+              </label>
+              <div className="video-analysis-source-actions">
+                <button type="button" className="primary-btn" onClick={()=>{setAnalysisVideoLocalUrl("");setAnalysisVideoName("load");}}>▶ Tampilkan Video</button>
+                <label className="video-upload-control">＋ Pilih File Video<input type="file" accept="video/*" onChange={e=>{const file=e.target.files?.[0];if(file){setAnalysisVideoLocalUrl(URL.createObjectURL(file));setAnalysisVideoName(file.name);}}}/></label>
+                {analysisVideoName && analysisVideoName!=="load" && <span className="video-file-name">{analysisVideoName}</span>}
+              </div>
+              <div className="video-analysis-screen" key={`${analysisVideoLocalUrl}-${analysisVideoUrl}-${analysisVideoName}`}>
+                {analysisVideoLocalUrl ? <video className="analysis-video-player" src={analysisVideoLocalUrl} controls playsInline /> : analysisVideoName==="load" && analysisVideoUrl.trim() ? (()=>{const resolved=resolveAnalysisVideoUrl(analysisVideoUrl);return resolved.kind==="embed"?<iframe className="analysis-video-frame" src={resolved.url} title="Pemutar video analisis" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen />:resolved.kind==="file"?<video className="analysis-video-player" src={resolved.url} controls playsInline />:<div className="video-empty"><span>ⓘ</span><b>Tautan belum didukung</b><small>Gunakan tautan YouTube, Vimeo, tautan embed Vidio, atau URL file MP4/WebM.</small></div>;})() : <div className="video-empty"><span>▶</span><b>Belum ada video dipilih</b><small>Tempel tautan video atau pilih file dari perangkat untuk memulai.</small></div>}
+              </div>
+              <p className="video-analysis-source-hint">Catatan: beberapa situs hanya mengizinkan pemutaran melalui tautan embed. Jika tautan Vidio tidak dapat ditampilkan, gunakan opsi Embed/Bagikan dari situs tersebut.</p>
+            </section>
+            <section className="panel video-court-mirror">
+              <div className="court-layout manual-court-layout video-manual-court-layout">
+                <div className="volleyball-court">
+                  <div className="court-half home-half">
+                    <div className="court-team-label">{videoHomeTeam||"HOME"}</div>
+                    <div className="player-grid">{[{p:5,r:"BELAKANG"},{p:6,r:"BELAKANG"},{p:1,r:"BELAKANG"},{p:4,r:"DEPAN"},{p:3,r:"DEPAN"},{p:2,r:"DEPAN"}].map(({p,r})=><div className="player-box manual-player-box video-lineup-player" key={`video-home-${p}`}><small>{r} · POSISI {p}</small><b>{videoLineups.Home[p]||"＋"}</b><span>{videoLineups.Home[p]?"Pemain terisi":"Nomor punggung"}</span></div>)}</div>
+                  </div>
+                  <div className="court-net"><span>NET</span></div>
+                  <div className="court-half away-half">
+                    <div className="court-team-label">{videoAwayTeam||"AWAY"}</div>
+                    <div className="player-grid">{[{p:2,r:"DEPAN"},{p:3,r:"DEPAN"},{p:4,r:"DEPAN"},{p:1,r:"BELAKANG"},{p:6,r:"BELAKANG"},{p:5,r:"BELAKANG"}].map(({p,r})=><div className="player-box manual-player-box video-lineup-player" key={`video-away-${p}`}><small>{r} · POSISI {p}</small><b>{videoLineups.Away[p]||"＋"}</b><span>{videoLineups.Away[p]?"Pemain terisi":"Nomor punggung"}</span></div>)}</div>
+                  </div>
+                </div>
+              </div>
+              <div className="video-court-fill-count"><span>Home: {Object.keys(videoLineups.Home).filter(k=>Number(k)>=1&&Number(k)<=6).length}/6 posisi terisi</span><span>Away: {Object.keys(videoLineups.Away).filter(k=>Number(k)>=1&&Number(k)<=6).length}/6 posisi terisi</span></div>
+              <div className="court-legend"><span>🔵 Home</span><span>🟣 Away</span><span>Input pemain Video Analysis terpisah dari rotasi Live Scouting.</span></div>
+            </section>
+          </div>
+
+        </div>}
+        {page === "Statistik" && <div className="statistics-workspace-tabs" role="tablist" aria-label="Pilihan statistik">
+          {(["Player Statistics","Team Statistics","Match Analysis"] as const).map((tab)=> <button key={tab} role="tab" aria-selected={statisticsTab===tab} className={statisticsTab===tab?"active":""} onClick={()=>setStatisticsTab(tab)}>{tab==="Player Statistics"?"♙  Player Statistics":tab==="Team Statistics"?"▧  Team Statistics":"⌁  Match Analysis"}</button>)}
+        </div>}
+        {page === "Statistik" && statisticsTab === "Match Analysis" && <div className="analysis-workspace"><div className="panel analysis-selector"><div className="panel-head"><div><h2>Mode Analisis Tim</h2><p>Pilih analisis satu tim atau perbandingan dua tim.</p></div><span className="count">TEAM ANALYSIS</span></div><div className="analysis-mode-tabs"><button className={analysisMode==="single"?"active":""} onClick={()=>setAnalysisMode("single")}>◎ Analisis 1 Tim</button><button className={analysisMode==="compare"?"active":""} onClick={()=>setAnalysisMode("compare")}>⇄ Analisis 2 Tim</button></div><div className="analysis-team-selects"><label>{analysisMode==="single"?"PILIH TIM":"TIM A"}<select value={analysisTeamA} onChange={e=>setAnalysisTeamA(e.target.value)}>{teamNames.map(t=><option key={t}>{t}</option>)}</select></label>{analysisMode==="compare"&&<><div className="analysis-vs">VS</div><label>TIM B<select value={analysisTeamB} onChange={e=>setAnalysisTeamB(e.target.value)}>{teamNames.filter(t=>t!==analysisTeamA).map(t=><option key={t}>{t}</option>)}</select></label></>}</div></div>
+          {(()=>{const a=teamMetrics(analysisTeamA),b=teamMetrics(analysisTeamB);const readyA=a.roster>=6,readyB=b.roster>=6;const metrics:[string,keyof typeof a,string][]=[["Attack point","attack","Serangan"],["Service ace","ace","Servis ace"],["Block point","block","Block"],["Dig / receive","dig","Dig / receive"],["Assist","assist","Assist"],["Errors","errors","Kesalahan"]];return <><div className="analysis-readiness"><span>ⓘ</span>{analysisMode==="single"?`${analysisTeamA}: ${a.roster}/25 pemain. ${readyA?"Roster memenuhi minimal 6 pemain.":"Tambahkan pemain hingga minimal 6 agar analisis tim lebih representatif."}`:`${analysisTeamA}: ${a.roster}/25 pemain · ${analysisTeamB}: ${b.roster}/25 pemain. Analisis akan lebih representatif jika masing-masing tim memiliki minimal 6 pemain.`}</div><div className={`analysis-results ${analysisMode==="single"?"single-analysis":""}`}>{[analysisTeamA,...(analysisMode==="compare"?[analysisTeamB]:[])].map((team,i)=>{const m=i===0?a:b;return <div className="panel analysis-team-panel" key={team}><div className="analysis-team-heading"><div><span className="eyebrow">{analysisMode==="single"?"TEAM PERFORMANCE":"TEAM "+(i===0?"A":"B")}</span><h2>{team}</h2></div><span className="count">{m.roster} PEMAIN</span></div><div className="analysis-metric-grid">{metrics.map(([label,key,desc])=><div className="analysis-metric" key={key}><small>{label}</small><b>{m[key]}</b><span>{desc}</span></div>)}</div></div>})}</div>{analysisMode==="compare"&&<div className="panel analysis-comparison"><div className="panel-head"><div><h2>Perbandingan Statistik</h2><p>Selisih nilai berdasarkan akumulasi statistik pemain yang terdaftar.</p></div></div>{metrics.map(([label,key])=>{const max=Math.max(a[key],b[key],1);return <div className="compare-row" key={key}><div><span>{label}</span><b>{a[key]} : {b[key]}</b></div><div className="compare-bars"><i style={{width:`${a[key]/max*50}%`}}/><i style={{width:`${b[key]/max*50}%`}}/></div></div>})}<div className="compare-legend"><span>■ {analysisTeamA}</span><span>■ {analysisTeamB}</span></div></div>}</>})()}
+        </div>}
+        {page === "Live Scouting" && <div className="scouting-workspace">
+          <div className="panel scout-score-panel compact-score-panel">
+            <div className="scout-topline"><div><h2>Live Scouting Board</h2></div><span className="live-pill"><i/> LIVE SESSION</span></div>
+            <div className="scoreboard compact-scoreboard">
+              <div className="score-team home-score"><select aria-label="Pilih tim Home" value={homeName} onChange={e=>{setHomeName(e.target.value);setHomeLineup(["","","","","",""]);setHomeLineupNumbers(["","","","","","","",""]);setHomeLibero("");setHomeLiberoTarget(null);setHomePendingLiberoTarget("");setHomeReserve("");}}><option value="">Pilih Tim Home</option>{teamNames.map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{homeScore}</strong></div>
+              <div className="score-middle"><span>SET</span><b>{setNumber}</b><small>VS</small><small className="serve-indicator">SERVIS: {servingSide}</small></div>
+              <div className="score-team away-score"><select aria-label="Pilih tim Away" value={awayName} onChange={e=>{setAwayName(e.target.value);setAwayLineup(["","","","","",""]);setAwayLineupNumbers(["","","","","","","",""]);setAwayLibero("");setAwayLiberoTarget(null);setAwayPendingLiberoTarget("");setAwayReserve("");}}><option value="">Pilih Tim Away</option>{teamNames.filter(t=>t!==homeName).map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{awayScore}</strong></div>
+            </div>
+            <div className="scout-toolbar"><label>SET <select value={setNumber} onChange={e=>setSetNumber(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button className="outline-btn" onClick={()=>{setLastScore(null);setHomeScore(0);setAwayScore(0);setScoreHistory([]);setHomeLiberoTarget(null);setAwayLiberoTarget(null);setHomePendingLiberoTarget("");setAwayPendingLiberoTarget("");setScoutLog([]);setScoutEvents([]);setServingSide("Home");}}>↺ Reset Score</button><button className="outline-btn" disabled={!scoreHistory.length} onClick={()=>{undoScore();setScoutLog(l=>["Undo poin otomatis terakhir",...l]);}}>↶ Undo Point</button><button className="outline-btn" onClick={()=>{setHomeScore(awayScore);setAwayScore(homeScore);setScoutLog(l=>["Pergantian sisi lapangan",...l]);}}>⇄ Switch Sides</button></div>
+          </div>
+          <div className="panel court-panel"><div className="panel-head"><div><h2>Susunan Pemain & Visualisasi Lapangan</h2></div></div>
+            <div className="court-layout manual-court-layout">
+              <button type="button" className="court-libero-box home-libero-card" onClick={()=>{const external=getExternalPlayer("Home");setEditingCourtSlot({side:"Home",index:-1});setCourtNumberDraft(external.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft(external.split("·").pop()?.trim()||"OH");}}>
+                <small>HOME · PEMAIN PENGGANTI</small><b>{getDisplayedExternalPlayer("Home") ? playerNumberLabel(getDisplayedExternalPlayer("Home")) : "+"}</b><span>{getDisplayedExternalPlayer("Home") ? getDisplayedExternalPlayer("Home").split("·").pop()?.trim() : "Tambah Pemain"}</span>
+              </button>
+              <div className="volleyball-court">
+                <div className={`court-half home-half ${rotationAnimationSide==="Home"?"rotation-animating":""}`}><div className="court-team-label">{homeName||"HOME"}</div><div className="player-grid">{[{i:4,p:5,r:"BELAKANG"},{i:3,p:4,r:"DEPAN"},{i:5,p:6,r:"BELAKANG"},{i:2,p:3,r:"DEPAN"},{i:0,p:1,r:"BELAKANG"},{i:1,p:2,r:"DEPAN"}].map(({i,p,r})=>renderCourtPlayerBox("Home",i,p,r))}</div></div>
+                <div className="court-net"><span>NET</span></div>
+                <div className={`court-half away-half ${rotationAnimationSide==="Away"?"rotation-animating":""}`}><div className="court-team-label">{awayName||"AWAY"}</div><div className="player-grid">{[{i:1,p:2,r:"DEPAN"},{i:0,p:1,r:"BELAKANG"},{i:2,p:3,r:"DEPAN"},{i:5,p:6,r:"BELAKANG"},{i:3,p:4,r:"DEPAN"},{i:4,p:5,r:"BELAKANG"}].map(({i,p,r})=>renderCourtPlayerBox("Away",i,p,r))}</div></div>
+              </div>
+              <button type="button" className="court-libero-box away-libero-card" onClick={()=>{const external=getExternalPlayer("Away");setEditingCourtSlot({side:"Away",index:-1});setCourtNumberDraft(external.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft(external.split("·").pop()?.trim()||"OH");}}>
+                <small>AWAY · PEMAIN PENGGANTI</small><b>{getDisplayedExternalPlayer("Away") ? playerNumberLabel(getDisplayedExternalPlayer("Away")) : "+"}</b><span>{getDisplayedExternalPlayer("Away") ? getDisplayedExternalPlayer("Away").split("·").pop()?.trim() : "Tambah Pemain"}</span>
+              </button>
+            </div><div className="court-legend"><span><i className="legend-home"/> Home</span><span><i className="legend-away"/> Away</span><span>Klik kotak pemain untuk mengisi nomor punggung dan posisi.</span></div>
+            {slotSubstitution && <div className="modal-backdrop court-player-backdrop" onClick={()=>setSlotSubstitution(null)}><form className="player-modal court-player-modal slot-substitution-modal" onSubmit={e=>{e.preventDefault();applySlotSubstitution();}} onClick={e=>e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">PERGANTIAN PEMAIN</span><h2>{slotSubstitution.side} · Posisi {slotSubstitution.index+1}</h2><p>Pilih nomor punggung pemain yang belum berada di lapangan. Setelah pemain masuk, tekan tombol 🔁 pada pemain tersebut untuk otomatis mengembalikan pemain sebelumnya.</p></div><button type="button" className="modal-close" onClick={()=>setSlotSubstitution(null)}>×</button></div><label className="slot-substitution-label">Pemain masuk<select required value={slotSubIn} onChange={e=>setSlotSubIn(e.target.value)}><option value="">Pilih pemain pengganti</option>{getAvailableSlotSubstitutes(slotSubstitution.side,slotSubstitution.index).map(player=><option key={player.id} value={playerLabel(player)}>#{player.no} · {player.name}</option>)}</select></label><div className="modal-foot"><span>Pemain pengganti akan dipasangkan dengan pemain yang keluar. Tombol 🔁 pada pemain pengganti mengembalikan pasangan tersebut.</span><button type="submit" className="primary-btn" disabled={!slotSubIn}>🔁 Ganti Pemain</button></div></form></div>}
+            {editingCourtSlot && <div className="modal-backdrop court-player-backdrop" onClick={()=>setEditingCourtSlot(null)}><form className="player-modal court-player-modal" onSubmit={e=>{e.preventDefault();const number=Number(courtNumberDraft);if(!courtNumberDraft.trim()||!Number.isInteger(number)||number<0||number>99){setNotice("Nomor punggung harus berupa angka 0–99.");return;}const label=`#${number} · ${courtPositionDraft}`;if(editingCourtSlot.index===-1){const isLiberoPosition=courtPositionDraft==="L";if(editingCourtSlot.side==="Home"){if(isLiberoPosition){setHomeLibero(label);setHomeLiberoTarget(null);setHomePendingLiberoTarget("");}else{setHomeReserve(label);}}else{if(isLiberoPosition){setAwayLibero(label);setAwayLiberoTarget(null);setAwayPendingLiberoTarget("");}else{setAwayReserve(label);}}}else{const setter=editingCourtSlot.side==="Home"?setHomeLineup:setAwayLineup;const current=editingCourtSlot.side==="Home"?homeLineup:awayLineup;if(current.some((value,index)=>index!==editingCourtSlot!.index&&value.startsWith(`#${number} ·`))){setNotice(`Nomor punggung ${number} sudah digunakan pada sisi ${editingCourtSlot.side}.`);return;}setter(old=>old.map((value,index)=>index===editingCourtSlot!.index?label:value));}setScoutSide(editingCourtSlot.side);setScoutPlayer(label);setEditingCourtSlot(null);setNotice(`Pemain ${label} dimasukkan ke susunan ${editingCourtSlot.side} dan dipilih untuk pencatatan aksi.`);}} onClick={e=>e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">INPUT PEMAIN LAPANGAN</span><h2>{editingCourtSlot.side} · {editingCourtSlot.index===-1?"Pemain Pengganti":`Posisi ${[1,2,3,4,5,6][editingCourtSlot.index]}`}</h2><p>Masukkan pemain pengganti. Pilih posisi L jika pemain ini adalah libero; posisi lain akan ditampilkan sebagai pemain cadangan sesuai posisinya.</p></div><button type="button" className="modal-close" onClick={()=>setEditingCourtSlot(null)}>×</button></div><div className="player-form-grid"><label>Nomor punggung<input autoFocus type="number" min="0" max="99" required value={courtNumberDraft} onChange={e=>setCourtNumberDraft(e.target.value)} placeholder="Contoh: 12" /></label><label>Posisi bermain<select value={courtPositionDraft} onChange={e=>setCourtPositionDraft(e.target.value)}><option value="S">S — Setter</option><option value="OH">OH — Outside Hitter</option><option value="OP">OP — Opposite</option><option value="MD">MD — Middle Blocker</option><option value="L">L — Libero</option></select></label></div><div className="modal-foot"><span>Data pemain dimasukkan langsung ke kotak lapangan.</span><button type="submit" className="primary-btn">Simpan ke Lapangan</button></div></form></div>}
+
+
+          </div>
+          <section className="panel analysis-code-panel">
+            <div className="panel-head"><div><h2>⌨ Input Kode Analisis</h2></div></div>
+            <div className="analysis-code-entry"><input aria-label="Masukkan kode analisis" autoFocus value={analysisCodeDraft} onChange={e=>setAnalysisCodeDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();recordAnalysisCode();}}} placeholder="Masukkan kode analisis, lalu tekan ENTER" /></div>
+          </section>
+          <div className="scout-bottom-grid">
+            <div className="panel action-panel"><div className="panel-head"><div><h2>Pencatatan Teknik</h2><p>Pilih tim, pemain, teknik, dan hasil sentuhan.</p></div></div>
+              <div className="scout-entry-grid">
+                <label>Tim<select value={scoutSide} onChange={e=>{setScoutSide(e.target.value as "Home"|"Away");setScoutPlayer("");}}><option>Home</option><option>Away</option></select></label>
+                <label>Pemain<select value={scoutPlayer} onChange={e=>setScoutPlayer(e.target.value)}><option value="">Pilih pemain</option>{(scoutSide==="Home"?homeLineup:awayLineup).map((v,i)=>getDisplayedCourtPlayer(scoutSide,i)).filter(Boolean).map((v,i)=><option key={`court-${i}`} value={v}>{v} · Lapangan</option>)}{(scoutSide==="Home"?homeLibero:awayLibero)&&!(scoutSide==="Home"?homeLineup:awayLineup).some((_,i)=>getDisplayedCourtPlayer(scoutSide,i)===(scoutSide==="Home"?homeLibero:awayLibero))&&<option value={scoutSide==="Home"?homeLibero:awayLibero}>{scoutSide==="Home"?homeLibero:awayLibero} · Libero</option>}{(scoutSide==="Home"?homeReserve:awayReserve)&&<option value={scoutSide==="Home"?homeReserve:awayReserve}>{scoutSide==="Home"?homeReserve:awayReserve} · Cadangan</option>}</select></label>
+                <label>Teknik<select value={scoutAction} onChange={e=>{setScoutAction(e.target.value);const opts:Record<string,string[]>={Servis:["Ace","Berhasil","Error"],Receive:["Perfect","Positive","Negative","Error"],Set:["Good","Error"],Attack:["Kill","Berhasil","Blocked","Error"],Block:["Point","Touch","Error"],Dig:["Berhasil","Gagal"],Defense:["Berhasil","Gagal"],"Unforced Error":["Error"]};setScoutResult(opts[e.target.value]?.[0]||"Berhasil");}}>{["Servis","Receive","Set","Attack","Block","Dig","Defense","Unforced Error"].map(a=><option key={a}>{a}</option>)}</select></label>
+                <label>Hasil<select value={scoutResult} onChange={e=>setScoutResult(e.target.value)}>{({Servis:["Ace","Berhasil","Error"],Receive:["Perfect","Positive","Negative","Error"],Set:["Good","Error"],Attack:["Kill","Berhasil","Blocked","Error"],Block:["Point","Touch","Error"],Dig:["Berhasil","Gagal"],Defense:["Berhasil","Gagal"],"Unforced Error":["Error"]} as Record<string,string[]>)[scoutAction].map(v=><option key={v}>{v}</option>)}</select></label>
+              </div><div className="serve-control"><span>PEMAIN SERVIS SAAT INI</span><b>{servingSide === "Home" ? homeName || "Tim Home" : awayName || "Tim Away"}</b><small>Rotasi otomatis diterapkan saat tim penerima memenangkan rally.</small><button type="button" className="outline-btn" onClick={()=>setServingSide(v=>v==="Home"?"Away":"Home")}>⇄ Ubah Pemegang Servis</button></div><button className="primary-btn scout-record-btn" disabled={!scoutPlayer} onClick={recordTechnique}>＋ Catat Teknik & Perbarui Skor Otomatis</button>
+              <div className="scout-event-summary"><b>Rekap Event Tercatat</b><div>{["Servis","Receive","Attack","Block","Dig","Unforced Error"].map(action=><span key={action}>{action}<strong>{scoutEvents.filter(e=>e.action===action).length}</strong></span>)}</div></div>
+              <div className="substitution-box"><h3>⇄ Pergantian Pemain</h3><div className="substitution-controls"><select value={subSide} onChange={e=>{setSubSide(e.target.value as "Home"|"Away");setSubOut("");setSubIn("");}}><option>Home</option><option>Away</option></select><select value={subOut} onChange={e=>setSubOut(e.target.value)}><option value="">Pemain keluar</option>{(subSide==="Home"?homeLineup:awayLineup).filter(Boolean).map((v,i)=><option key={i}>{v}</option>)}</select><select value={subIn} onChange={e=>setSubIn(e.target.value)}><option value="">Pemain masuk</option>{scoutingRoster(subSide).filter(p=>!(subSide==="Home"?homeLineup:awayLineup).includes(playerLabel(p))).map(p=><option key={p.id} value={playerLabel(p)}>{playerLabel(p)}</option>)}</select><button className="outline-btn" disabled={!subOut||!subIn} onClick={()=>{const setter=subSide==="Home"?setHomeLineup:setAwayLineup;setter(a=>a.map(v=>v===subOut?subIn:v));setScoutLog(l=>[`Pergantian ${subSide}: ${subOut} keluar, ${subIn} masuk`,...l]);setSubOut("");setSubIn("");}}>Terapkan</button></div><small>Pemain pengganti diambil dari daftar tim yang dipilih pada papan skor.</small></div>
+            </div>
+            <div className="panel log-panel"><div className="panel-head"><div><h2>Riwayat Rally & Event</h2><p>Catatan terbaru pertandingan.</p></div><div style={{display:"flex",gap:10}}><button className="text-btn" disabled={!scoutLog.length} onClick={()=>setScoutLog(l=>l.slice(1))}>Undo Event</button><button className="text-btn" onClick={()=>setScoutLog([])}>Clear log</button></div></div>{scoutLog.length===0?<p className="log-empty">Belum ada kejadian tercatat.</p>:<div className="log-list">{scoutLog.map((item,i)=><div className="log-item" key={`${item}-${i}`}><span>{String(scoutLog.length-i).padStart(2,"0")}</span>{item}</div>)}</div>}<div className="match-notes"><label>Catatan Pertandingan</label><textarea value={matchNotes} onChange={e=>setMatchNotes(e.target.value)} placeholder="Tulis catatan situasi pertandingan, strategi, atau evaluasi rally..." /></div></div>
+          </div>
+        </div>}
+        {page === "Statistik" && statisticsTab === "Player Statistics" && <div className="player-match-stats-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Statistik dihitung dari event yang dicatat pada Live Scouting. Data ini mencerminkan event pertandingan aktif sejak pencatatan/reset terakhir, bukan statistik yang belum dicatat.</div>
+          {playerMatchStats.length > 0 ? <>
+            {(["Home","Away"] as const).map(side=>{const rows=playerMatchStats.filter(p=>p.side===side);const label=side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY");return <section className={`panel player-side-panel ${side==="Home"?"home":"away"}`} key={side}><div className="panel-head"><div><h2>{side==="Home"?"🔵":"🔴"} {label}</h2><p>Statistik individu pemain {side}</p></div><span className="count">{rows.length} PEMAIN</span></div>{rows.length?<div className="table-wrap player-match-table"><table><thead><tr><th>PEMAIN</th><th>SERVIS</th><th>ACE</th><th>SERVIS ERROR</th><th>ATTACK POINT</th><th>BLOCK POINT</th><th>ASSIST</th><th>RECEIVE BERHASIL</th><th>DIG</th><th>DEFENSE</th><th>ERROR</th><th>POIN MVP</th></tr></thead><tbody>{rows.map(p=><tr key={`${side}-${p.player}`}><td><b>{p.player}</b>{mvpPlayers.some(m=>m.side===side&&m.player===p.player)&&<span className="mini-mvp"> MVP</span>}</td><td>{p.serve}</td><td>{p.ace}</td><td>{p.serveError}</td><td>{p.attack}</td><td>{p.block}</td><td>{p.assist}</td><td>{p.receivePositive}/{p.receive}</td><td>{p.dig}</td><td>{p.defense}</td><td>{p.errors}</td><td><b>{p.mvpScore}</b></td></tr>)}</tbody></table></div>:<div className="empty-table">Belum ada data pemain {side}. Catat event tim ini melalui Live Scouting.</div>}</section>})}
+            <p className="stats-footnote">Keterangan: Servis = seluruh servis yang dicatat; Receive berhasil = Perfect + Positive; Assist dihitung dari Set berhasil; Dig dan Defense dihitung dari hasil Berhasil.</p>
+          </> : <div className="panel empty-state"><div className="empty-icon">▥</div><h2>Belum Ada Statistik Pemain</h2><p>Catat teknik dan hasil setiap sentuhan pada menu Live Scouting. Setelah ada event, MVP dan statistik masing-masing pemain akan muncul otomatis di sini.</p><button className="primary-btn" onClick={()=>setPage("Live Scouting")}>Buka Live Scouting</button></div>}
+        </div>}
+        {page === "Statistik" && statisticsTab === "Team Statistics" && <div className="team-match-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Statistik merupakan akumulasi seluruh set yang sudah dicatat (Set 1–5 sesuai data pertandingan). Persentase dihitung dari keberhasilan dibanding total percobaan pada teknik tersebut. Tim HOME dan AWAY ditampilkan terpisah.</div>
+          {playerMatchStats.length > 0 && <section className="panel match-mvp-panel"><div className="mvp-badge">🏆 MVP MATCH</div><div className="mvp-main"><div><span className="eyebrow">MOST VALUABLE PLAYER</span><h2>{mvpPlayers.map(p=>p.player).join(" / ")}</h2><p>{mvpPlayers.map(p=>p.side==="Home"?homeName||teamNames[0]||"Home":awayName||teamNames[1]||"Away").filter((v,i,a)=>a.indexOf(v)===i).join(" · ")}</p></div><strong>{playerMatchStats[0].mvpScore}<small>POIN MVP</small></strong></div><p className="mvp-explain">MVP ditentukan dari kontribusi event yang tercatat: ace, attack point, dan block point (+3); set berhasil (+2); receive positif/perfect (+1/+2); dig dan defense berhasil (+1); kesalahan (-1). Jika nilai tertinggi sama, MVP ditampilkan bersama.</p></section>}
+          <section className="panel match-export-panel"><div><h2>DOWNLOAD MATCH REPORT</h2><p>Unduh rekap pertandingan dari data Live Scouting yang sedang tersimpan.</p></div><div className="match-export-actions"><button className="outline-btn" onClick={exportMatchExcel}>📊 EXPORT EXCEL</button><button className="primary-btn" onClick={exportMatchPdf}>📄 EXPORT PDF</button></div><small>Excel berisi ringkasan set, statistik pemain HOME/AWAY, dan riwayat scouting. PDF dibuka melalui jendela cetak; pilih “Save as PDF”.</small></section>
+          {["Home","Away"].map(side=>{const rows=teamMatchStats.filter(p=>p.side===side).sort((a,b)=>b.score-a.score||b.attackPoint-a.attackPoint);const rated=rows.filter(p=>p.events>0);const best=rated.length>1?Math.max(...rated.map(p=>p.score)):null;const worst=rated.length>1?Math.min(...rated.map(p=>p.score)):null;const teamLabel=side==="Home"?(homeName||teamNames[0]||"HOME"):(awayName||teamNames[1]||"AWAY");const pct=(n:number,d:number)=>d?`${Math.round(n/d*100)}%`:"—";return <section className="panel team-match-panel" key={side}><div className="panel-head"><div><h2>{side==="Home"?"🔵":"🟣"} {teamLabel}</h2><p>Rekap performa setiap pemain · seluruh set pertandingan</p></div><span className="count">{rows.length} PEMAIN</span></div>{rows.length?<><div className="team-stat-legend"><span className="best-mark">● Performa terbaik tim</span><span className="worst-mark">● Performa terendah tim</span></div><div className="table-wrap team-match-table"><table><thead><tr><th>PEMAIN</th><th>SET</th><th>SERVIS / ACE</th><th>ATTACK POINT</th><th>ATTACK %</th><th>BLOCK POINT</th><th>BLOCK %</th><th>RECEIVE BERHASIL</th><th>RECEIVE %</th><th>SET BERHASIL</th><th>DIG</th><th>DEFENSE</th><th>ERROR</th><th>SKOR PERFORMA</th></tr></thead><tbody>{rows.map(p=><tr key={`${side}-${p.player}`} className={p.events>0&&best!==null&&p.score===best?"team-best-row":p.events>0&&worst!==null&&p.score===worst?"team-worst-row":""}><td><b>{p.player}</b>{p.events>0&&best!==null&&p.score===best&&<span className="team-status-tag best-tag"> TERBAIK</span>}{p.events>0&&worst!==null&&p.score===worst&&p.score!==best&&<span className="team-status-tag worst-tag"> TERENDAH</span>}</td><td>{[...p.sets].sort((a,b)=>a-b).join(", ")}</td><td>{p.serve} / {p.ace}</td><td>{p.attackPoint}/{p.attackAttempt}</td><td>{pct(p.attackPoint,p.attackAttempt)}</td><td>{p.blockPoint}/{p.blockAttempt}</td><td>{pct(p.blockPoint,p.blockAttempt)}</td><td>{p.receiveSuccess}/{p.receiveAttempt}</td><td>{pct(p.receiveSuccess,p.receiveAttempt)}</td><td>{p.setSuccess}/{p.setAttempt} ({pct(p.setSuccess,p.setAttempt)})</td><td>{p.digSuccess}/{p.digAttempt} ({pct(p.digSuccess,p.digAttempt)})</td><td>{p.defenseSuccess}/{p.defenseAttempt} ({pct(p.defenseSuccess,p.defenseAttempt)})</td><td>{p.errors}</td><td><b>{p.score}</b></td></tr>)}</tbody></table></div><p className="stats-footnote">Format angka: berhasil/percobaan. Attack % = attack point ÷ seluruh percobaan attack; Block % = block point ÷ seluruh event block; Receive % = receive positif/perfect ÷ seluruh receive. Set menunjukkan set tempat pemain tercatat.</p></>:<div className="empty-state team-stat-empty"><div className="empty-icon">▧</div><h3>Belum ada data {side.toUpperCase()}</h3><p>Catat event pemain {side.toUpperCase()} melalui Live Scouting untuk menampilkan statistik pertandingan.</p><button className="outline-btn" onClick={()=>setPage("Live Scouting")}>Buka Live Scouting</button></div>}</section>})}
+        </div>}
+        {comingSoon && <div className="panel empty-state"><div className="empty-icon">{nav.find(n => n.label === page)?.icon}</div><h2>{page} Workspace</h2><p>Modul ini sudah disiapkan di navigasi VOLLEYDATA. Fungsinya akan ditambahkan bertahap pada versi berikutnya.</p><button className="outline-btn" onClick={() => setPage("Dashboard")}>Back to Dashboard</button></div>}
+        <footer>VOLLEYDATA <span>·</span> Volleyball Performance & Analysis System <span className="footer-right">BUILD 0.1.0</span></footer>
+      </section>
+    </main>
+  </div>;
+}
+
+function Stat({label, value, change, icon}: {label:string; value:string; change:string; icon:string}) {
+  return <div className="stat-card"><div className="stat-top"><span>{label}</span><i>{icon}</i></div><div className="stat-value">{value}</div><div className="stat-change">{change}</div></div>;
+}
+
+const css = `
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+:root{font-family:'DM Sans',sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0;min-width:320px}.app{min-height:100vh;display:flex}.sidebar{width:250px;background:#101a2c;color:#c2ccdc;display:flex;flex-direction:column;padding:27px 17px 20px;position:fixed;inset:0 auto 0 0}.brand{display:flex;align-items:center;gap:11px;padding:0 9px 39px}.brand-mark{width:38px;height:38px;border-radius:11px;background:#2768e8;color:white;display:grid;place-items:center;font:800 22px Manrope;box-shadow:0 5px 16px #1e5bcb55}.brand b{font:800 17px Manrope;letter-spacing:.6px;color:#fff}.brand b span{color:#6da1ff}.brand small{display:block;font-size:8px;letter-spacing:1.2px;color:#7f91ad;margin-top:3px}.side-label,.eyebrow{font-size:9px;font-weight:700;letter-spacing:1.5px;color:#8494ad}.side-label{padding:0 12px 12px}.sidebar nav{display:grid;gap:5px}.nav-item{height:43px;border:0;background:transparent;color:#aab7ca;text-align:left;border-radius:8px;padding:0 12px;display:flex;align-items:center;gap:12px;font:500 12px 'DM Sans';cursor:pointer}.nav-item:hover{background:#1b2a43;color:white}.nav-item.active{background:#245ed0;color:white;box-shadow:0 5px 14px #0a122455}.nav-icon{font-size:17px;width:19px;text-align:center}.live-dot{width:6px;height:6px;border-radius:50%;background:#36d69a;margin-left:auto}.sidebar-bottom{margin-top:auto;padding:14px 10px 0;border-top:1px solid #26344a}.status{font-size:9px;letter-spacing:1px;color:#91a3bc;margin-bottom:9px}.status span{display:inline-block;width:6px;height:6px;background:#34d399;border-radius:50%;margin-right:7px}.sidebar-bottom small{font-size:8px;letter-spacing:.8px;color:#657791}.main{margin-left:250px;width:calc(100% - 250px)}.topbar{height:66px;background:#fff;border-bottom:1px solid #e9edf4;display:flex;align-items:center;justify-content:space-between;padding:0 38px}.crumb{font-size:11px;color:#8995a8;letter-spacing:.5px}.crumb span{padding:0 10px;color:#c5ccd7}.crumb b{color:#344056;font-weight:600}.top-right{display:flex;align-items:center;gap:18px}.date{font-size:9px;color:#8a96a8;letter-spacing:1px}.avatar{width:31px;height:31px;border-radius:50%;background:#eaf1ff;color:#2768df;display:grid;place-items:center;font-size:10px;font-weight:700}.content{max-width:1450px;margin:auto;padding:36px 39px 22px}.heading-row{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:26px}.eyebrow{color:#477be0;margin-bottom:8px}h1,h2,p{margin-top:0}h1{font:800 27px Manrope;margin-bottom:6px;letter-spacing:-.8px;color:#17243a}.subheading{font-size:12px;color:#8792a4;margin:0}.heading-actions{display:flex;gap:9px}.primary-btn,.outline-btn{border-radius:7px;padding:10px 14px;font:600 11px 'DM Sans';cursor:pointer}.primary-btn{border:1px solid #2865dc;background:#2865dc;color:#fff;box-shadow:0 4px 10px #2865dc25}.primary-btn:hover{background:#1d55c2}.outline-btn{border:1px solid #dce3ed;background:#fff;color:#536176}.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-bottom:18px}.stat-card,.panel{background:white;border:1px solid #e9edf3;border-radius:10px;box-shadow:0 2px 8px #172b4d05}.stat-card{padding:18px 19px}.stat-top{display:flex;justify-content:space-between;align-items:center;color:#8792a3;font-size:9px;font-weight:700;letter-spacing:.8px}.stat-top i{font-style:normal;width:30px;height:30px;background:#edf3ff;color:#3974e5;border-radius:8px;display:grid;place-items:center;font-size:16px}.stat-value{font:800 27px Manrope;color:#1a2940;margin:11px 0 2px}.stat-change{font-size:10px;color:#8c98aa}.section-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin-bottom:17px}.panel{padding:20px}.panel-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:17px}.panel-head h2{font:700 14px Manrope;color:#1d2a40;margin:0 0 4px}.panel-head p{font-size:10px;color:#929cad;margin:0}.text-btn{border:0;background:none;color:#3973df;font:600 10px 'DM Sans';cursor:pointer}.team-row{display:flex;align-items:center;padding:13px 0;border-top:1px solid #f0f2f6;gap:12px}.team-badge{width:37px;height:37px;border-radius:9px;display:grid;place-items:center;font-weight:700;font-size:11px}.blue{background:#eaf1ff;color:#3470dc}.purple{background:#f1edff;color:#8162d6}.team-info{flex:1}.team-info b{display:block;font-size:11px;color:#27344a}.team-info small{display:block;color:#9aa4b3;font-size:9px;margin-top:3px}.team-row strong{font:700 14px Manrope;color:#29364b;text-align:right}.team-row strong small{display:block;font:600 7px 'DM Sans';color:#9aa4b3;letter-spacing:.7px}.tag{font-size:8px;font-weight:700;letter-spacing:.5px;color:#16966a;background:#e8f8f1;padding:5px 7px;border-radius:4px}.quick-panel{padding-bottom:10px}.quick-link{width:100%;display:flex;align-items:center;gap:11px;padding:10px 0;border:0;border-top:1px solid #f0f2f6;background:white;text-align:left;cursor:pointer}.quick-icon{width:32px;height:32px;background:#eff4ff;color:#3973df;border-radius:8px;display:grid;place-items:center;font-size:16px}.quick-link span:nth-child(2){flex:1}.quick-link b{display:block;font-size:10px;color:#344056}.quick-link small{display:block;font-size:9px;color:#98a2b1;margin-top:3px}.quick-link i{font-style:normal;color:#8b9ab0}.activity{margin-bottom:15px}.muted,.count{font-size:8px;color:#9aa5b5;letter-spacing:.9px;font-weight:700}.activity-row{display:flex;align-items:center;gap:11px;padding:11px 0;border-top:1px solid #f0f2f6}.activity-icon{width:30px;height:30px;display:grid;place-items:center;background:#f0f4fb;border-radius:8px;color:#5478b9}.activity-row div{flex:1}.activity-row b{display:block;font-size:10px;color:#344056}.activity-row small{display:block;font-size:9px;color:#98a2b1;margin-top:3px}.activity-row time{font-size:9px;color:#a2abba}.notice{background:#edf5ff;border:1px solid #d8e7ff;color:#3567b7;padding:10px 13px;border-radius:7px;font-size:11px;margin:-10px 0 17px;cursor:pointer}.notice b{float:right}.filters{display:flex;gap:9px;margin:5px 0 15px}.filters input,.filters select{height:35px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;font:11px 'DM Sans';color:#536176;background:white}.filters input{width:260px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th{font-size:8px;letter-spacing:.8px;color:#98a3b2;background:#f8f9fc;padding:12px}td{font-size:10px;color:#647187;padding:13px 12px;border-bottom:1px solid #f0f2f6}td b{color:#29364b}.scout-placeholder,.empty-state{text-align:center;padding:65px 20px}.scout-symbol,.empty-icon{font-size:34px;color:#3973df;margin-bottom:13px}.scout-placeholder h2,.empty-state h2{font:800 19px Manrope;margin:7px 0}.scout-placeholder p,.empty-state p{font-size:11px;color:#8995a6;margin:0 auto 20px;max-width:440px;line-height:1.7}.empty-state{margin-top:5px}footer{font-size:9px;color:#9aa4b3;padding:15px 2px;border-top:1px solid #e8edf3;margin-top:24px}footer span{padding:0 4px}.footer-right{float:right;letter-spacing:1px;font-size:8px}@media(max-width:1000px){.sidebar{width:210px}.main{margin-left:210px;width:calc(100% - 210px)}.stats-grid{grid-template-columns:repeat(2,1fr)}.section-grid{grid-template-columns:1fr}.content{padding:28px 22px}}
+.scouting-workspace{display:grid;gap:16px}.scout-score-panel{padding:20px 22px}.scout-topline{display:flex;justify-content:space-between;align-items:center}.scout-topline h2{font:800 17px Manrope;margin:0;color:#1d2a40}.live-pill{font-size:8px;letter-spacing:1px;color:#15966a;background:#e8f8f1;border-radius:20px;padding:7px 10px;font-weight:700}.live-pill i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#20bd83;margin-right:6px}.scoreboard{display:grid;grid-template-columns:1fr 70px 1fr;align-items:center;gap:18px;margin:18px 0}.score-team{display:grid;justify-items:center;gap:7px;padding:13px;border-radius:10px;background:#f2f6ff}.away-score{background:#f6f2ff}.score-team input{width:100%;max-width:240px;text-align:center;border:0;background:transparent;color:#2c4775;font:700 11px Manrope;outline:none}.score-team strong{font:800 48px Manrope;color:#1e3e78}.away-score strong{color:#684ca5}.score-add{border:0;border-radius:6px;background:#2865dc;color:white;padding:8px 13px;font:700 9px 'DM Sans';cursor:pointer}.away-add{background:#7656c6}.score-middle{text-align:center;color:#8995a6}.score-middle span,.score-middle small{display:block;font-size:8px;letter-spacing:1px}.score-middle b{font:800 22px Manrope;color:#344056;display:block}.score-middle small{margin-top:5px}.scout-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #eef1f5;padding-top:13px}.scout-toolbar label{font-size:9px;color:#8995a6;font-weight:700;display:flex;align-items:center;gap:7px}.scout-toolbar select,.action-controls select{height:34px;border:1px solid #e1e6ef;border-radius:6px;padding:0 10px;background:white;color:#536176;font:10px 'DM Sans'}.scout-toolbar .outline-btn{padding:8px 11px}.court-panel{overflow:hidden}.court-layout{display:grid;grid-template-columns:110px minmax(0,1fr) 110px;gap:12px;align-items:center}.libero-column{display:grid;gap:8px;align-content:center}.libero-caption{text-align:center;font-size:8px;font-weight:700;letter-spacing:.8px;color:#8995a6}.libero-box{min-height:74px;border:1px dashed #3973df;background:#edf4ff;border-radius:8px;color:#2d63bd;font:700 9px 'DM Sans';display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;cursor:pointer;overflow-wrap:anywhere}.libero-box span{font-size:19px}.away-libero{border-color:#8065cb;background:#f3efff;color:#7255b7}.volleyball-court{min-height:270px;display:grid;grid-template-columns:1fr 12px 1fr;border:3px solid #d79a58;border-radius:4px;background:#f6d9b3;position:relative;overflow:hidden}.court-half{padding:12px 10px;display:flex;flex-direction:column;gap:10px;background:repeating-linear-gradient(0deg,transparent,transparent 49%,#fff5 50%,transparent 51%)}.away-half{background-color:#f2d1ad}.court-team-label{text-align:center;font-size:8px;font-weight:800;letter-spacing:.7px;color:#77502e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.player-grid{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(75px,1fr));gap:8px}.player-box{border:1px solid #7fa4e8;border-radius:7px;background:#eaf2ff;color:#2859a6;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:5px;cursor:pointer;min-width:0;padding:5px}.player-box b{font:800 16px Manrope;max-width:100%;overflow:hidden;text-overflow:ellipsis}.player-box small{font-size:7px;letter-spacing:.4px}.player-box span{font-size:7px;opacity:.65}.away-player{border-color:#aa94dc;background:#f1edff;color:#694ca9}.court-net{background:repeating-linear-gradient(0deg,#39465a 0,#39465a 3px,#e9edf2 3px,#e9edf2 6px);display:grid;place-items:center;z-index:1}.court-net span{writing-mode:vertical-rl;transform:rotate(180deg);font-size:7px;font-weight:800;letter-spacing:1px;background:#fff;padding:4px 2px;color:#39465a}.court-legend{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:14px;font-size:8px;color:#8995a6}.court-legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}.legend-home{background:#3973df}.legend-away{background:#8065cb}.scout-bottom-grid{display:grid;grid-template-columns:.8fr 1.2fr;gap:16px}.action-controls{display:flex;gap:8px;flex-wrap:wrap}.action-controls select{flex:1;min-width:130px}.log-empty{font-size:10px;color:#9aa4b3}.log-list{max-height:190px;overflow:auto}.log-item{display:flex;gap:12px;padding:8px 0;border-top:1px solid #f0f2f6;font-size:9px;color:#56647a}.log-item span{color:#9aa5b5;font-weight:700}
+@media(max-width:650px){.court-layout{grid-template-columns:1fr 1fr;}.volleyball-court{grid-column:1 / -1;grid-row:1;}.libero-column{grid-row:2}.scout-bottom-grid{grid-template-columns:1fr}.scoreboard{gap:6px;grid-template-columns:1fr 45px 1fr}.score-team strong{font-size:36px}.court-panel{padding:12px}.player-grid{gap:4px}.player-box b{font-size:12px}.sidebar{width:60px;padding:18px 8px}.brand{padding:0 3px 30px}.brand>div:last-child,.side-label,.nav-item:not(.active){font-size:0}.brand-mark{width:38px;flex:none}.nav-item{font-size:0;padding:0;justify-content:center}.nav-icon{font-size:17px}.nav-item.active{font-size:0}.sidebar-bottom{display:none}.main{margin-left:60px;width:calc(100% - 60px)}.topbar{padding:0 15px}.date{display:none}.content{padding:25px 14px}.heading-row{align-items:flex-start;gap:15px;flex-direction:column}.stats-grid{gap:9px}.stat-card{padding:13px}.stat-value{font-size:23px}.filters{flex-direction:column}.filters input{width:100%}}
+`;
+
+const style = document.createElement("style");
+style.textContent = css + "\n.dashboard-workspace{display:grid;gap:16px}.dashboard-data-note{display:flex;align-items:center;gap:8px;padding:10px 13px;background:#f1f6ff;border:1px solid #dce8fb;border-radius:7px;color:#627895;font-size:10px}.dashboard-data-note span{font-size:14px;color:#3973df}.dashboard-kpis{margin-bottom:0}.dashboard-main-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.schedule-badge,.chart-period{font-size:8px;letter-spacing:.8px;font-weight:800;color:#16865f;background:#eaf8f1;padding:6px 8px;border-radius:5px}.next-match-date{display:flex;align-items:center;gap:12px;padding:12px 0 15px;border-bottom:1px solid #f0f2f6}.next-match-date>b{font:800 29px Manrope;color:#2d66cf}.next-match-date span strong,.next-match-date span small{display:block}.next-match-date span strong{font-size:11px;color:#344056}.next-match-date span small{font-size:9px;color:#9aa4b3;margin-top:3px}.match-versus{display:flex;justify-content:space-around;align-items:center;padding:18px 5px 14px}.match-side{display:grid;justify-items:center;gap:5px;min-width:95px}.match-emblem{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font:800 12px Manrope}.home-emblem{background:#eaf1ff;color:#3973df}.away-emblem{background:#f1edff;color:#8065cb}.match-side>b{font-size:10px;color:#344056}.match-side>small{font-size:7px;letter-spacing:1px;color:#9aa4b3}.versus-mark{font:800 10px Manrope;color:#a0a9b7}.match-meta{display:flex;gap:16px;flex-wrap:wrap;border-top:1px solid #f0f2f6;padding:11px 0;color:#8995a6;font-size:9px}.dashboard-action{display:flex;justify-content:space-between;align-items:center;width:100%;padding:11px 0 0;border:0;border-top:1px solid #f0f2f6;background:none;color:#3973df;font:600 9px 'DM Sans';cursor:pointer;text-align:left}.dashboard-action b{font-size:14px}.result-item{display:flex;align-items:center;gap:11px;padding:12px 0;border-top:1px solid #f0f2f6}.result-date{width:43px;flex:none;text-align:center;color:#52647e;font-size:8px;font-weight:800}.result-date small{display:block;color:#a0aaba;font-size:7px;margin-top:3px}.result-detail{flex:1;min-width:0}.result-detail>b{display:block;font-size:9px;color:#344056;white-space:nowrap}.result-detail>b span{color:#a0aaba;font-weight:500;padding:0 3px}.result-detail>small{display:block;font-size:8px;color:#9aa4b3;margin-top:4px}.result-score{text-align:right;min-width:48px}.result-score>b{font:800 14px Manrope;color:#344056}.result-score>small{display:block;font-size:7px;font-weight:800;letter-spacing:.5px;margin-top:3px}.win-label{color:#15966a}.loss-label{color:#d17b45}.dashboard-lower-grid{grid-template-columns:1.25fr .75fr}.chart-period{color:#7f8ca0;background:#f2f5f9}.performance-chart{display:grid;grid-template-columns:34px 1fr;gap:7px;height:190px;margin-top:8px}.chart-y-labels{display:flex;flex-direction:column;justify-content:space-between;text-align:right;padding-bottom:23px;color:#a0aaba;font-size:8px}.chart-plot{position:relative;min-width:0}.chart-gridlines{position:absolute;inset:0 0 23px;display:flex;flex-direction:column;justify-content:space-between}.chart-gridlines i{display:block;border-top:1px dashed #e8edf4}.chart-plot svg{position:absolute;inset:0 0 23px;width:100%;height:calc(100% - 23px);overflow:visible}.chart-x-labels{position:absolute;bottom:0;left:0;right:0;display:flex;justify-content:space-between;color:#9aa4b3;font-size:7px}.chart-insight{display:flex;align-items:center;gap:7px;margin-top:10px;padding:9px;background:#f5f8fd;border-radius:6px;color:#8491a4;font-size:8px;line-height:1.5}.insight-dot{width:7px;height:7px;border-radius:50%;background:#3973df;flex:none}.summary-stat{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid #f0f2f6}.summary-stat>div{display:flex;align-items:center;gap:9px}.summary-icon{width:29px;height:29px;display:grid;place-items:center;border-radius:8px;font-size:13px;font-weight:800}.attack-icon{background:#eaf1ff;color:#3973df}.serve-icon{background:#eaf8f1;color:#16966a}.block-icon{background:#f1edff;color:#8065cb}.error-icon{background:#fff2e9;color:#d17b45}.summary-stat>div span:last-child b,.summary-stat>div span:last-child small{display:block}.summary-stat>div span:last-child b{font-size:9px;color:#344056}.summary-stat>div span:last-child small{font-size:8px;color:#9aa4b3;margin-top:3px}.summary-stat>strong{font:800 15px Manrope;color:#344056}.match-summary-panel .dashboard-action{margin-top:7px}.dashboard-quick-links{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.dashboard-quick-links button{display:flex;align-items:center;gap:8px;padding:11px;border:1px solid #edf0f5;border-radius:7px;background:#fff;color:#344056;text-align:left;cursor:pointer}.dashboard-quick-links button>span{color:#3973df;font-size:15px}.dashboard-quick-links button>b{flex:1;font-size:9px}.dashboard-quick-links button>i{font-style:normal;color:#9aa4b3;font-size:12px}@media(max-width:850px){.dashboard-main-grid,.dashboard-lower-grid{grid-template-columns:1fr}.dashboard-quick-links{grid-template-columns:repeat(2,1fr)}}@media(max-width:520px){.dashboard-quick-links{grid-template-columns:1fr}.result-detail>b{white-space:normal}.match-meta{gap:9px}}\n";
+style.textContent += `
+.players-workspace{display:grid;gap:16px}.player-kpis{margin:0}.filters{display:flex;gap:10px;margin-bottom:15px}.filters input{flex:1;min-width:180px;height:36px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;font:10px 'DM Sans';outline:none}.filters select{height:36px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;background:white;color:#536176;font:10px 'DM Sans'}.table-wrap{overflow-x:auto}.table-wrap table{width:100%;border-collapse:collapse;white-space:nowrap}.table-wrap th{text-align:left;padding:11px 10px;background:#f7f9fc;color:#8995a6;font-size:8px;letter-spacing:.7px}.table-wrap td{padding:13px 10px;border-bottom:1px solid #f0f2f6;color:#5b687d;font-size:10px}.table-wrap td b{color:#29364b}.empty-table{padding:25px;text-align:center;color:#929cad;font-size:11px}.modal-backdrop{position:fixed;inset:0;background:#101a2c88;z-index:20;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto}.player-modal{width:min(680px,100%);max-height:90vh;overflow:auto;background:white;border-radius:13px;padding:23px;box-shadow:0 20px 70px #101a2c55}.modal-head{display:flex;justify-content:space-between;gap:15px;align-items:flex-start;margin-bottom:20px}.modal-head h2{font:800 20px Manrope;color:#1d2a40;margin:0 0 5px}.modal-head p{font-size:10px;color:#8995a6;margin:0}.modal-close{border:0;background:#f1f4f8;color:#65738a;border-radius:7px;width:30px;height:30px;font-size:20px;cursor:pointer}.profile-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.profile-grid>div{background:#f6f8fc;border:1px solid #edf0f5;border-radius:7px;padding:12px}.profile-grid small,.profile-grid b{display:block}.profile-grid small{font-size:8px;color:#929cad;letter-spacing:.5px;margin-bottom:6px}.profile-grid b{font-size:11px;color:#344056}.profile-section-title,.form-section-label{font-size:9px;font-weight:800;letter-spacing:1px;color:#52647e;margin:22px 0 11px}.profile-section-title small{font-weight:400;letter-spacing:0;color:#9aa4b3;margin-left:7px}.individual-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.individual-stats>div{border:1px solid #edf0f5;border-radius:8px;padding:13px;text-align:center}.individual-stats b,.individual-stats small{display:block}.individual-stats b{font:800 20px Manrope;color:#2865dc}.individual-stats small{font-size:8px;color:#8995a6;margin-top:4px}.modal-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #edf0f5;padding-top:15px;margin-top:20px}.modal-foot span{font-size:9px;color:#929cad}.add-player-modal{width:min(760px,100%)}.player-form-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.player-form-grid label{display:grid;gap:6px;font-size:9px;font-weight:700;color:#66748a}.player-form-grid input,.player-form-grid select{width:100%;height:36px;border:1px solid #dfe5ee;border-radius:6px;padding:0 9px;background:white;color:#344056;font:10px 'DM Sans';outline:none}.stats-form-grid{grid-template-columns:repeat(4,1fr)}.form-section-label{margin-top:18px}.modal-foot .primary-btn{white-space:nowrap}@media(max-width:600px){.profile-grid{grid-template-columns:repeat(2,1fr)}.individual-stats{grid-template-columns:repeat(2,1fr)}.player-form-grid,.stats-form-grid{grid-template-columns:repeat(2,1fr)}.player-modal{padding:17px}.modal-foot{align-items:flex-start;flex-direction:column}}
+.scout-roster-overview{margin-top:18px;border-top:1px solid #edf0f5;padding-top:16px}.roster-overview-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}.roster-overview-head h3{font:800 12px Manrope;color:#29364b;margin:0 0 4px}.roster-overview-head p{font-size:9px;color:#8995a6;margin:0}.roster-overview-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.roster-side{border:1px solid #e8edf4;border-radius:9px;padding:11px;min-width:0}.roster-home{background:#f8fbff}.roster-away{background:#fbf9ff}.roster-side-title{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:9px}.roster-side-title b{font:800 10px Manrope;color:#344056}.roster-side-title span{font-size:8px;color:#8995a6;white-space:nowrap}.roster-player-list{display:grid;gap:6px;max-height:245px;overflow:auto}.roster-player-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:7px 8px;border:1px solid #edf0f5;border-radius:7px;background:#fff}.roster-player-id{min-width:0}.roster-player-id b,.roster-player-id small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.roster-player-id b{font-size:9px;color:#344056}.roster-player-id small{font-size:8px;color:#8995a6;margin-top:2px}.roster-role{font-size:8px;font-weight:700;border-radius:20px;padding:4px 7px;white-space:nowrap}.roster-role.assigned{background:#e8f7ef;color:#168354}.roster-role.unassigned{background:#f0f3f8;color:#75839a}.roster-quick-btn{border:1px solid #dce5f2;border-radius:5px;background:#f7faff;color:#3564a7;font-size:8px;font-weight:700;padding:5px 7px;white-space:nowrap;cursor:pointer}.roster-quick-btn:disabled{opacity:.55;cursor:default}.roster-empty{padding:14px;text-align:center;color:#8995a6;font-size:9px}.theme-dark .scout-roster-overview{border-color:#293a52}.theme-dark .roster-side{background:#17263a;border-color:#30435d}.theme-dark .roster-side-title b,.theme-dark .roster-player-id b{color:#e1eaf7}.theme-dark .roster-player-row{background:#1b2b41;border-color:#30435d}.theme-dark .roster-role.unassigned{background:#293a52;color:#bdcbe0}.theme-dark .roster-quick-btn{background:#203653;border-color:#3a587e;color:#d7e6fb}.theme-dark .roster-empty,.theme-dark .roster-player-id small,.theme-dark .roster-side-title span{color:#a4b3c8}@media(max-width:700px){.roster-overview-grid{grid-template-columns:1fr}.roster-overview-head{flex-direction:column}.roster-player-row{grid-template-columns:minmax(0,1fr) auto}.roster-quick-btn{grid-column:1/-1;width:100%}}`;
+style.textContent += `
+/* VOLLEYDATA THEME SYSTEM */
+.app{transition:background .25s ease,color .25s ease}.theme-toggle{display:flex;align-items:center;gap:8px;border:1px solid #e1e7f0;background:#f7f9fd;color:#52627a;border-radius:999px;padding:6px 10px;font:600 10px 'DM Sans';cursor:pointer;transition:all .2s}.theme-toggle:hover{border-color:#8eaff0;transform:translateY(-1px)}.theme-toggle-icon{font-size:15px;line-height:1;color:#3973df}.theme-switch{width:25px;height:14px;border-radius:20px;background:#dce4f0;padding:2px;display:flex;align-items:center}.theme-switch b{width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .2s}.theme-dark{background:#0b1220;color:#e6edf8}.theme-dark .main{background:#0b1220}.theme-dark .topbar{background:#111c2e;border-color:#23324a}.theme-dark .crumb,.theme-dark .date{color:#94a4bb}.theme-dark .crumb b{color:#e1e9f5}.theme-dark .crumb span{color:#53647d}.theme-dark .avatar{background:#20365b;color:#8db4ff}.theme-dark .theme-toggle{background:#1a2940;border-color:#30435f;color:#d5e0ef}.theme-dark .theme-toggle-icon{color:#f5c66a}.theme-dark .theme-switch{background:#3973df}.theme-dark .theme-switch b{transform:translateX(11px)}.theme-dark .sidebar{background:#080f1c;border-right:1px solid #1b2a40}.theme-dark .nav-item:hover{background:#1b2a43}.theme-dark .content{color:#e6edf8}.theme-dark h1{color:#f0f5fc}.theme-dark .subheading{color:#94a4bb}.theme-dark .eyebrow{color:#80aaff}.theme-dark .stat-card,.theme-dark .panel{background:#131f32;border-color:#26364f;box-shadow:0 4px 18px #0002}.theme-dark .stat-top,.theme-dark .stat-change,.theme-dark .panel-head p,.theme-dark .muted,.theme-dark .count{color:#91a2ba}.theme-dark .stat-value,.theme-dark .panel-head h2{color:#e8effa}.theme-dark .stat-top i{background:#20365b;color:#8eb4ff}.theme-dark .team-info b,.theme-dark .team-row strong,.theme-dark .quick-link b,.theme-dark .activity-row b,.theme-dark .result-detail>b,.theme-dark .result-score>b,.theme-dark .match-side>b,.theme-dark .summary-stat>div span:last-child b,.theme-dark .summary-stat>strong{color:#e1eafa}.theme-dark .team-info small,.theme-dark .team-row strong small,.theme-dark .quick-link small,.theme-dark .activity-row small,.theme-dark .activity-row time,.theme-dark .result-detail>small,.theme-dark .result-date,.theme-dark .result-date small,.theme-dark .summary-stat>div span:last-child small{color:#91a2ba}.theme-dark .team-row,.theme-dark .quick-link,.theme-dark .activity-row,.theme-dark .result-item,.theme-dark .next-match-date,.theme-dark .match-meta,.theme-dark .summary-stat,.theme-dark .dashboard-action,.theme-dark footer{border-color:#26364f}.theme-dark .quick-link{background:transparent}.theme-dark .quick-icon,.theme-dark .team-badge.blue{background:#20365b;color:#8eb4ff}.theme-dark .team-badge.purple{background:#30274e;color:#b9a3ff}.theme-dark .tag,.theme-dark .schedule-badge{background:#173b35;color:#6fe0b5}.theme-dark .notice{background:#172b49;border-color:#294b7c;color:#a9caff}.theme-dark .dashboard-data-note{background:#172740;border-color:#2b4262;color:#a7b9d2}.theme-dark .dashboard-data-note span{color:#8eb4ff}.theme-dark .next-match-date>b{color:#8eb4ff}.theme-dark .home-emblem{background:#20365b;color:#8eb4ff}.theme-dark .away-emblem{background:#30274e;color:#b9a3ff}.theme-dark .match-side>small,.theme-dark .versus-mark,.theme-dark .match-meta{color:#91a2ba}.theme-dark .result-date{color:#b8c6d9}.theme-dark .win-label{color:#61d9aa}.theme-dark .loss-label{color:#f0a16f}.theme-dark .chart-period{background:#202e43;color:#aabbd2}.theme-dark .chart-gridlines i{border-color:#2b3a50}.theme-dark .chart-y-labels,.theme-dark .chart-x-labels{color:#8496b0}.theme-dark .chart-insight{background:#1a2a40;color:#a5b5ca}.theme-dark .summary-icon{filter:brightness(.8) saturate(.9)}.theme-dark .dashboard-quick-links button{background:#17253a;border-color:#2a3b55;color:#e1eafa}.theme-dark .dashboard-quick-links button>i{color:#91a2ba}.theme-dark .filters input,.theme-dark .filters select,.theme-dark .player-form-grid input,.theme-dark .player-form-grid select{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .table-wrap th,.theme-dark th{background:#1a2940;color:#9eafc6}.theme-dark .table-wrap td,.theme-dark td{border-color:#26364f;color:#aebdd1}.theme-dark .table-wrap td b,.theme-dark td b{color:#e2ebf8}.theme-dark .empty-state h2,.theme-dark .scout-placeholder h2{color:#e7effa}.theme-dark .empty-state p,.theme-dark .scout-placeholder p{color:#9aabc2}.theme-dark footer{color:#8496b0}.theme-dark .player-modal{background:#131f32;border:1px solid #30435e}.theme-dark .modal-head h2{color:#edf3fc}.theme-dark .modal-head p,.theme-dark .profile-grid small,.theme-dark .modal-foot span{color:#9aabc2}.theme-dark .modal-close{background:#24344c;color:#d2deef}.theme-dark .profile-grid>div,.theme-dark .individual-stats>div{background:#1a2940;border-color:#2b3d58}.theme-dark .profile-grid b{color:#e2ebf8}.theme-dark .profile-section-title,.theme-dark .form-section-label{color:#a9c0e2}.theme-dark .profile-section-title small{color:#8fa2bd}.theme-dark .individual-stats b{color:#8eb4ff}.theme-dark .individual-stats small{color:#9aabc2}.theme-dark .modal-foot{border-color:#2b3d58}.theme-dark .outline-btn{background:#1a2940;border-color:#344963;color:#d5e0ef}.theme-dark .outline-btn:hover{background:#243752}.theme-dark .scout-placeholder,.theme-dark .empty-state{color:#e5edf8}.theme-dark .log-item{border-color:#2a3b55;color:#bdc9da}.theme-dark .log-item span,.theme-dark .log-empty{color:#8fa2bd}.theme-dark .court-panel,.theme-dark .scoreboard,.theme-dark .action-panel,.theme-dark .log-panel{background:#131f32;border-color:#26364f}.theme-dark .player-box{background:#20365b;border-color:#3c5b87;color:#dce9ff}.theme-dark .volleyball-court{border-color:#47658b}.theme-dark .notice b{color:#d7e7ff}
+@media(max-width:650px){.theme-toggle{padding:6px 8px;gap:5px}.theme-toggle>span:nth-child(2){display:none}.top-right{gap:9px}}
+`;
+
+style.textContent += `
+.teams-workspace,.analysis-workspace{display:grid;gap:16px}.team-create-form{display:flex;gap:10px}.team-create-form input{flex:1;min-width:0;height:42px;border:1px solid #dfe5ee;border-radius:8px;padding:0 13px;background:var(--input-bg,#fff);color:inherit;font:600 11px 'DM Sans'}.empty-team-state{text-align:center;padding:38px 20px}.empty-team-state>div{font-size:30px;color:#3475e8}.empty-team-state h3{margin:10px 0 5px}.empty-team-state p{font-size:11px;color:#929cad}.roster-edit-wrap{max-height:340px}.roster-edit-wrap td{padding:6px 5px}.roster-input{width:100%;min-width:0;height:34px;border:1px solid #e1e7ef;border-radius:6px;padding:0 8px;background:var(--input-bg,#fff);color:inherit;font:600 10px 'DM Sans'}.roster-number{min-width:60px}.roster-position{min-width:65px}.row-save-btn{border:0;border-radius:6px;background:#e9f1ff;color:#2865dc;padding:8px 9px;font:800 9px 'DM Sans';cursor:pointer}.team-roster-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+/* v1.4: integrated team name + wide roster table */
+.team-roster-grid{grid-template-columns:minmax(0,1fr)}
+.team-roster-card{width:100%;min-width:0}
+.roster-edit-wrap{max-height:none;overflow-x:auto;overflow-y:visible}
+.roster-edit-wrap table{min-width:760px;table-layout:fixed}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:18%}
+.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:48%}
+.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:18%}
+.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:16%}
+.team-name-field{display:grid;gap:5px;max-width:460px}
+.team-name-field span{font:800 8px 'DM Sans';letter-spacing:1px;color:#8793a5}
+.team-name-field input{width:100%;height:38px;border:1px solid #dfe5ee;border-radius:7px;padding:0 11px;background:var(--input-bg,#fff);color:inherit;font:800 15px Manrope}
+.theme-dark .team-name-field span{color:#9aabc2}
+.theme-dark .team-name-field input{background:#101c2e;border-color:#344660;color:#e8effa}
+.team-roster-card{display:flex;flex-direction:column;min-height:360px}.team-card-top{display:flex;align-items:center;gap:11px}.team-card-mark{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font:800 13px Manrope}.team-card-title{flex:1;min-width:0}.team-card-title h2,.analysis-team-heading h2{font:800 15px Manrope;color:#1d2a40;margin:0 0 4px}.team-card-title p{font-size:9px;color:#929cad;margin:0}.roster-warning{font-size:8px;font-weight:800;letter-spacing:.4px;color:#b7791f;background:#fff5df;padding:6px 8px;border-radius:5px}.roster-progress{margin:18px 0 12px}.roster-progress>div{display:flex;justify-content:space-between;gap:10px;margin-bottom:7px}.roster-progress b{font:800 11px Manrope;color:#344056}.roster-progress span{font-size:9px;color:#929cad}.roster-progress>i{display:block;height:6px;border-radius:10px;background:#edf1f6;overflow:hidden}.roster-progress>i>b{display:block;height:100%;background:linear-gradient(90deg,#3475e8,#63a2ff);border-radius:10px}.roster-table-wrap{flex:1;overflow:auto;max-height:245px}.roster-table-wrap table{width:100%;border-collapse:collapse}.roster-table-wrap th{padding:9px 8px}.roster-table-wrap td{padding:10px 8px}.position-chip{display:inline-block;border-radius:5px;padding:4px 7px;background:#edf3ff;color:#3268c3;font-size:9px;font-weight:800}.team-card-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:14px;padding-top:13px;border-top:1px solid #edf0f5}.team-card-footer>span{font-size:9px;color:#929cad}.team-card-footer .primary-btn{padding:9px 12px}.team-footer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.roster-save-all{padding:9px 12px}.theme-dark .roster-save-all{background:#20365b;color:#a9c6ff}.primary-btn:disabled{opacity:.45;cursor:not-allowed}.team-add-modal{width:min(650px,100%)}.analysis-mode-tabs{display:flex;gap:8px;margin-bottom:20px}.analysis-mode-tabs button{border:1px solid #dfe6f0;background:#f7f9fc;color:#637189;border-radius:8px;padding:11px 16px;font:700 10px 'DM Sans';cursor:pointer}.analysis-mode-tabs button.active{background:#2865dc;border-color:#2865dc;color:white;box-shadow:0 5px 14px #2865dc30}.analysis-team-selects{display:flex;align-items:end;gap:15px;max-width:680px}.analysis-team-selects label{display:grid;gap:7px;flex:1;font-size:8px;font-weight:800;letter-spacing:.8px;color:#8793a5}.analysis-team-selects select{height:42px;border:1px solid #dfe5ee;border-radius:7px;padding:0 12px;background:white;color:#344056;font:600 11px 'DM Sans'}.analysis-vs{font:800 11px Manrope;color:#98a5b7;padding-bottom:13px}.analysis-readiness{padding:12px 14px;border-radius:8px;background:#edf5ff;border:1px solid #d9e8ff;color:#416baf;font-size:10px;line-height:1.6}.analysis-readiness span{font-size:14px;margin-right:8px}.analysis-results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.analysis-results.single-analysis{grid-template-columns:1fr}.analysis-team-panel{min-width:0}.analysis-team-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:17px}.analysis-metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.analysis-metric{padding:13px;border:1px solid #edf0f5;border-radius:8px;background:#fbfcfe}.analysis-metric small,.analysis-metric b,.analysis-metric span{display:block}.analysis-metric small{font-size:8px;color:#8995a6}.analysis-metric b{font:800 23px Manrope;color:#2865dc;margin:5px 0 2px}.analysis-metric span{font-size:8px;color:#a0a9b7}.analysis-comparison .panel-head{margin-bottom:15px}.compare-row{display:grid;grid-template-columns:150px 1fr;gap:15px;align-items:center;margin:13px 0}.compare-row>div:first-child{display:flex;justify-content:space-between;gap:8px}.compare-row span{font-size:9px;color:#7d8ba0}.compare-row b{font-size:10px;color:#344056}.compare-bars{height:10px;display:flex;gap:3px;background:#f0f3f8;border-radius:10px;overflow:hidden}.compare-bars i{display:block;height:100%;background:#3475e8;border-radius:10px}.compare-bars i+i{background:#8b6bd6}.compare-legend{display:flex;gap:18px;justify-content:flex-end;font-size:9px;color:#8491a4;margin-top:16px}.compare-legend span:first-child{color:#3475e8}.compare-legend span:last-child{color:#8b6bd6}
+.theme-dark .team-card-title h2,.theme-dark .analysis-team-heading h2{color:#e8effa}.theme-dark .roster-progress b,.theme-dark .compare-row b{color:#e1eafa}.theme-dark .roster-progress span,.theme-dark .team-card-footer>span,.theme-dark .team-card-title p{color:#91a2ba}.theme-dark .roster-progress>i{background:#2a3b55}.theme-dark .roster-warning{background:#49391f;color:#f2c66e}.theme-dark .position-chip{background:#20365b;color:#9abaff}.theme-dark .team-card-footer{border-color:#2b3d58}.theme-dark .analysis-mode-tabs button{background:#1a2940;border-color:#344963;color:#c0cde0}.theme-dark .analysis-mode-tabs button.active{background:#2865dc;color:white}.theme-dark .analysis-team-selects label{color:#9aabc2}.theme-dark .analysis-team-selects select{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .analysis-vs{color:#9aabc2}.theme-dark .analysis-readiness{background:#172740;border-color:#2b4262;color:#a7b9d2}.theme-dark .analysis-metric{background:#1a2940;border-color:#2b3d58}.theme-dark .analysis-metric small,.theme-dark .analysis-metric span{color:#9aabc2}.theme-dark .analysis-metric b{color:#8eb4ff}.theme-dark .compare-bars{background:#26364f}.theme-dark .compare-row span{color:#9aabc2}
+@media(max-width:760px){.team-roster-grid,.analysis-results{grid-template-columns:1fr}.analysis-team-selects{align-items:stretch;flex-direction:column;gap:10px}.analysis-vs{text-align:center;padding:0}.analysis-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.compare-row{grid-template-columns:1fr;gap:7px}}
+`;
+
+style.textContent += `
+.scout-helper{font-size:10px;color:#929cad;margin:5px 0 0}.scout-entry-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:10px}.scout-entry-grid label,.match-notes label{display:grid;gap:6px;font-size:8px;font-weight:800;letter-spacing:.7px;color:#8793a5}.scout-entry-grid select,.substitution-controls select{height:37px;min-width:0;border:1px solid #dfe5ee;border-radius:7px;padding:0 9px;background:white;color:#344056;font:600 10px 'DM Sans'}.scout-record-btn{width:100%;margin-top:12px}.substitution-box{margin-top:18px;padding-top:15px;border-top:1px solid #edf0f5}.substitution-box h3{font:800 11px Manrope;color:#344056;margin:0 0 10px}.substitution-controls{display:grid;grid-template-columns:.7fr 1fr 1.3fr auto;gap:7px}.substitution-box>small{display:block;font-size:8px;color:#929cad;margin-top:8px;line-height:1.5}.match-notes{margin-top:16px;padding-top:14px;border-top:1px solid #edf0f5}.match-notes textarea{width:100%;min-height:90px;resize:vertical;border:1px solid #dfe5ee;border-radius:7px;padding:10px;background:white;color:#344056;font:10px 'DM Sans';margin-top:8px}.scout-record-btn:disabled{opacity:.45;cursor:not-allowed}
+.theme-dark .scout-helper,.theme-dark .substitution-box>small{color:#9aabc2}.theme-dark .scout-entry-grid label,.theme-dark .match-notes label{color:#9aabc2}.theme-dark .scout-entry-grid select,.theme-dark .substitution-controls select,.theme-dark .match-notes textarea{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .substitution-box,.theme-dark .match-notes{border-color:#2b3d58}.theme-dark .substitution-box h3{color:#e1eafa}
+@media(max-width:760px){.scout-entry-grid{grid-template-columns:1fr}.substitution-controls{grid-template-columns:1fr 1fr}.scout-bottom-grid{grid-template-columns:1fr}}
+`;
+style.textContent += `
+.match-export-panel{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 18px}.match-export-panel h2{margin:0 0 5px;font:800 12px Manrope;color:#29364b}.match-export-panel p,.match-export-panel small{margin:0;color:#8995a6;font-size:9px}.match-export-panel small{flex-basis:100%;padding-top:9px;border-top:1px solid #edf0f5}.match-export-actions{display:flex;gap:8px;flex-wrap:wrap}.match-export-actions button{white-space:nowrap}.theme-dark .match-export-panel h2{color:#e8effa}.theme-dark .match-export-panel small{border-color:#30435d}
+.team-match-workspace{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}.team-match-workspace>.dashboard-data-note,.team-match-workspace>.match-mvp-panel,.team-match-workspace>.match-export-panel{grid-column:1/-1}.team-match-panel{min-width:0;margin:0}.team-match-panel .team-match-table{min-width:0;max-width:100%}@media(max-width:900px){.team-match-workspace{grid-template-columns:1fr}}.team-match-table{overflow-x:auto}.team-match-table table{min-width:1180px}.team-match-table th,.team-match-table td{white-space:nowrap}.team-stat-legend{display:flex;gap:18px;flex-wrap:wrap;margin:-5px 0 12px;font-size:9px;font-weight:700}.best-mark{color:#168653}.worst-mark{color:#d64c4c}.team-best-row{background:#effaf3!important}.team-worst-row{background:#fff1f1!important}.team-best-row td{color:#176b43!important}.team-worst-row td{color:#a83d3d!important}.team-status-tag{display:inline-block;margin-left:6px;padding:3px 5px;border-radius:4px;font-size:8px;font-weight:900}.best-tag{background:#d6f4e1;color:#147346}.worst-tag{background:#ffe0e0;color:#b52d2d}.team-stat-empty{padding:24px 12px}.theme-dark .team-best-row{background:#15382d!important}.theme-dark .team-worst-row{background:#3b2429!important}.theme-dark .team-best-row td{color:#9be0bd!important}.theme-dark .team-worst-row td{color:#ffaaaa!important}.theme-dark .best-tag{background:#1e523c;color:#a5ebc5}.theme-dark .worst-tag{background:#63333a;color:#ffc0c0}
+`;
+
+document.head.appendChild(style);
+
+/* React is mounted after all runtime styles are registered. */
+
+const autoScoreStyle = document.createElement("style");
+autoScoreStyle.textContent = `.auto-score-hint{font-size:9px;color:#7d8ba0;font-weight:600}.reserve-box{border-color:#8aa2c4;background:#f4f7fb;color:#536b8d}.theme-dark .reserve-box{background:#1d2c43;color:#d0def0;border-color:#506786}.libero-column{align-items:stretch}.libero-box small{font-size:7px;letter-spacing:1px;opacity:.75}.score-team{min-height:145px}.score-add{display:none!important}@media(max-width:650px){.libero-box{min-height:65px}}
+.compact-score-panel{padding:13px 17px}.compact-score-panel .scout-topline h2{font-size:14px}.compact-score-panel .scout-helper{font-size:9px;margin:3px 0 0}.compact-scoreboard{grid-template-columns:1fr 48px 1fr;gap:10px;margin:9px 0}.compact-scoreboard .score-team{padding:7px 10px;gap:3px}.compact-scoreboard .score-team strong{font-size:32px;line-height:1.1}.compact-scoreboard .score-team select{width:100%;max-width:230px;text-align:center;border:0;background:transparent;color:#2c4775;font:700 10px Manrope;outline:none}.compact-scoreboard .away-score select{color:#684ca5}.compact-scoreboard .auto-score-hint{font-size:7px}.compact-scoreboard .score-middle b{font-size:17px}.lineup-select{width:100%;min-width:0;height:39px;border:1px solid #a8bee8;border-radius:7px;padding:5px;background:#edf4ff;color:#2859a6;font:600 8px 'DM Sans'}.away-libero-select{border-color:#b8a7df;background:#f3efff;color:#694ca9}.lineup-player{cursor:default}.lineup-player select{width:100%;min-width:0;border:0;background:transparent;color:inherit;font:700 8px 'DM Sans';text-align:center;outline:none}.lineup-player select option{color:#24334a}.lineup-player small{font-size:7px}.libero-column{min-width:0}.court-layout{grid-template-columns:145px minmax(0,1fr) 145px}.theme-dark .compact-scoreboard .score-team select{color:#dce8fb}.theme-dark .lineup-select{background:#20365b;border-color:#3c5b87;color:#dce9ff}.theme-dark .away-libero-select{background:#30274e;border-color:#68578e;color:#e2d9ff}.theme-dark .lineup-player select{color:#e3edfc}
+/* v1.2: keep live scoreboard visible while the scouting workspace scrolls */
+.scouting-workspace{position:relative;align-items:start}
+.compact-score-panel{position:sticky;top:10px;z-index:50;isolation:isolate;background:var(--panel-bg,#fff);box-shadow:0 8px 24px rgba(5,15,35,.22);border:1px solid rgba(110,135,175,.28)}
+.theme-dark .compact-score-panel{background:#111d30;box-shadow:0 8px 26px rgba(0,0,0,.42);border-color:#31435d}
+/* v1.2.1: reduce sticky scoreboard height while keeping scores readable */
+.compact-score-panel{padding:7px 11px!important;border-radius:10px}
+.compact-score-panel .scout-topline h2{font-size:12px!important;line-height:1.15}
+.compact-score-panel .scout-topline{min-height:18px}
+.compact-score-panel .scout-helper{font-size:8px!important;margin:1px 0 0!important}
+.compact-score-panel .live-pill{font-size:7px;padding:4px 7px}
+.compact-score-panel .compact-scoreboard{margin:4px 0!important;gap:6px!important;grid-template-columns:minmax(0,1fr) 38px minmax(0,1fr)!important}
+.compact-score-panel .score-team{min-height:0!important;padding:4px 7px!important;gap:2px!important;border-radius:7px}
+.compact-score-panel .score-team strong{font-size:25px!important;line-height:1!important}
+.compact-score-panel .score-team select{font-size:9px!important;line-height:1.2;padding:0}
+.compact-score-panel .score-middle b{font-size:14px!important;line-height:1.1}
+.compact-score-panel .score-middle span,.compact-score-panel .score-middle small{font-size:7px}
+.compact-score-panel .score-middle small{margin-top:2px}
+.compact-score-panel .compact-scoreboard .auto-score-hint{font-size:6px!important;line-height:1.1}
+.compact-score-panel .scout-toolbar{padding-top:5px!important;gap:5px}
+.compact-score-panel .scout-toolbar label{font-size:8px}
+.compact-score-panel .scout-toolbar select{height:27px;font-size:9px}
+.compact-score-panel .scout-toolbar .outline-btn{padding:5px 7px!important;font-size:8px;line-height:1.1}
+@media(max-width:760px){.compact-score-panel{top:4px;padding:6px 8px!important}.compact-score-panel .compact-scoreboard{grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr)!important}.compact-score-panel .score-team strong{font-size:22px!important}.compact-score-panel .scout-toolbar{gap:4px}.compact-score-panel .scout-toolbar .outline-btn{padding:5px 6px!important}}
+.compact-score-panel .scout-toolbar{padding-top:8px}
+@media(max-width:760px){.compact-score-panel{top:6px;padding:9px 10px}.compact-score-panel .scout-toolbar{gap:5px;flex-wrap:wrap}.compact-score-panel .scout-toolbar .outline-btn{padding:7px 8px;font-size:9px}}
+.score-add{display:inline-flex!important;align-items:center;justify-content:center;margin-top:3px;padding:7px 10px;font-size:8px}.rotation-animating .manual-player-box{animation:volleyRotateMove .68s ease both}.rotation-animating .manual-player-box:nth-child(2){animation-delay:.04s}.rotation-animating .manual-player-box:nth-child(3){animation-delay:.08s}.rotation-animating .manual-player-box:nth-child(4){animation-delay:.12s}.rotation-animating .manual-player-box:nth-child(5){animation-delay:.16s}.rotation-animating .manual-player-box:nth-child(6){animation-delay:.20s}@keyframes volleyRotateMove{0%{transform:translateY(0) scale(1);filter:brightness(1)}35%{transform:translateY(-9px) scale(1.035);filter:brightness(1.08)}70%{transform:translateY(2px) scale(.985)}100%{transform:translateY(0) scale(1);filter:brightness(1)}}`;
+const analysisKeyboardStyle=document.createElement("style");analysisKeyboardStyle.textContent=`.analysis-code-entry{display:flex;gap:10px;align-items:end;margin:14px 0}.analysis-code-entry label{display:grid;gap:6px;flex:1;font-size:10px;font-weight:800;color:#718096}.analysis-code-entry input{height:46px;width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:0 14px;font:700 16px monospace;letter-spacing:1px;text-transform:uppercase}.theme-dark .analysis-code-entry label{color:#9aabc2}.theme-dark .analysis-code-entry input{background:#101c2e;color:#e4edfa;border-color:#344660}`;
+document.head.appendChild(analysisKeyboardStyle);
+
+const videoAnalysisScoreStyle=document.createElement("style");
+
+videoAnalysisScoreStyle.textContent=`/* v1.25.2: scoreboard Video Analysis sticky seperti Live Scouting; konten lapangan di bawahnya tetap dapat discroll */.video-analysis-scoreboard{position:sticky!important;top:10px!important;z-index:60!important;isolation:isolate;background:var(--panel-bg,#fff)!important;margin:0 0 12px!important;box-shadow:0 8px 24px rgba(5,15,35,.22)!important;border:1px solid rgba(110,135,175,.28)!important}.theme-dark .video-analysis-scoreboard{background:#111d30!important;box-shadow:0 8px 26px rgba(0,0,0,.42)!important;border-color:#31435d!important}.video-analysis-scoreboard .video-score-team-name{display:block;text-align:center;font:700 10px 'DM Sans';color:#2c4775;overflow-wrap:anywhere}.video-analysis-scoreboard .away-score .video-score-team-name{color:#684ca5}.theme-dark .video-analysis-scoreboard .video-score-team-name{color:#dce8fb}.video-analysis-score-toolbar{margin:12px 0 0!important;padding-top:10px;border-top:1px solid var(--border-color,#dbe3ef);display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}.video-analysis-score-toolbar label{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:800}.video-analysis-score-toolbar select{min-height:36px;border:1px solid var(--border-color,#ccd6e5);border-radius:8px;padding:0 10px;background:var(--panel-bg,#fff);color:var(--text-primary,#20304a)}.video-analysis-score-toolbar .outline-btn{min-height:36px;padding:7px 11px;font-size:11px}.video-score-team-select{max-width:100%;min-width:0;border:1px solid var(--border-color,#ccd6e5);border-radius:7px;padding:5px 7px;background:var(--panel-bg,#fff);color:var(--text-primary,#20304a);font:700 10px 'DM Sans';text-align:center}.theme-dark .video-score-team-select{background:#1b2b43;color:#e4edfa;border-color:#465d7a}`;
+document.head.appendChild(videoAnalysisScoreStyle);
+const videoAnalysisLayoutStyle=document.createElement("style");
+videoAnalysisLayoutStyle.textContent=`.video-analysis-two-column{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:14px!important;align-items:start!important}.video-analysis-source-panel{min-width:0;padding:14px}.video-analysis-source-panel .panel-head{align-items:flex-start;gap:10px;margin-bottom:12px}.video-analysis-source-panel .panel-head h2{font-size:15px}.video-analysis-source-panel .panel-head p{font-size:10px;line-height:1.45}.video-analysis-url-label{display:grid;gap:6px;margin:0 0 9px;font-size:9px;font-weight:900;letter-spacing:.06em;color:var(--muted,#718096)}.video-analysis-url-input{box-sizing:border-box;width:100%;min-width:0;height:40px;padding:0 11px;border:1px solid var(--border-color,#dbe3ef);border-radius:8px;background:var(--panel-bg,#fff);color:var(--text-primary,#20304a);font:11px 'DM Sans'}.video-analysis-source-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.video-analysis-source-actions .primary-btn,.video-analysis-source-actions .video-upload-control{min-height:36px;padding:0 11px;font-size:10px}.video-analysis-screen{width:100%;aspect-ratio:16/9;min-height:190px;overflow:hidden;border-radius:9px;background:#101827;display:flex;align-items:center;justify-content:center}.video-analysis-screen .analysis-video-player,.video-analysis-frame{display:block;width:100%;height:100%;min-height:190px;max-height:none;aspect-ratio:16/9;object-fit:contain;border:0;background:#101827}.video-analysis-screen .video-empty{width:100%;height:100%;min-height:190px;border:1px dashed #53647c;border-radius:0;color:#c2ccda}.video-analysis-screen .video-empty b{color:#fff}.video-analysis-source-hint{margin:9px 0 0;font-size:9px;line-height:1.5;color:var(--muted,#718096)}.video-analysis-two-column .video-court-mirror{min-width:0}.video-analysis-two-column .video-analysis-scoreboard{top:10px!important}@media(max-width:900px){.video-analysis-two-column{grid-template-columns:1fr!important}.video-analysis-source-panel{order:1}.video-analysis-two-column .video-court-mirror{order:2}}@media(max-width:520px){.video-analysis-source-panel{padding:10px}.video-analysis-screen{min-height:170px}.video-analysis-screen .analysis-video-player,.video-analysis-frame{min-height:170px}}`;
+videoAnalysisLayoutStyle.textContent+=`/* v1.26.1: pin the complete Video Analysis top controls during page scroll; parent workspace spans the video and court below */.video-analysis-workspace{position:relative;align-items:start}.video-analysis-fixed-top{display:flex;flex-direction:column;gap:10px;position:sticky!important;top:0!important;z-index:100!important;min-width:0;padding:6px 0 8px;background:var(--page-bg,#f4f7fb)}.theme-dark .video-analysis-fixed-top{background:var(--page-bg,#0b1422)}.video-analysis-fixed-top .video-analysis-scoreboard{position:relative!important;top:auto!important;z-index:101!important}`;
+document.head.appendChild(videoAnalysisLayoutStyle);
+document.head.appendChild(autoScoreStyle);
+
+
+/* VOLLEYDATA v1.24.3 — clear selected state for statistics workspace tabs */
+/* VOLLEYDATA v1.4.1 — side-by-side team rosters with six visible starter rows */
+style.textContent += `
+.team-roster-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:14px;
+  align-items:start;
+}
+.team-roster-card{min-width:0;padding:14px;}
+.team-card-top{align-items:flex-start;gap:8px;}
+.team-card-mark{flex:0 0 34px;width:34px;height:34px;font-size:11px;}
+.team-card-title{min-width:0;}
+.team-name-field{max-width:none;}
+.team-name-field input{height:34px;font-size:13px;}
+.roster-progress{margin:12px 0 8px;}
+.roster-edit-wrap{max-height:none;overflow:visible;}
+.roster-edit-wrap table{width:100%;min-width:0;table-layout:fixed;}
+.roster-edit-wrap th{padding:7px 4px;font-size:7px;letter-spacing:.2px;white-space:normal;}
+.roster-edit-wrap td{padding:5px 3px;}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:19%;}
+.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:39%;}
+.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:18%;}
+.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:24%;}
+.roster-input{height:31px;padding:0 5px;font-size:9px;}
+.roster-number,.roster-position{min-width:0;}
+.roster-edit-wrap .row-save-btn{padding:7px 5px;font-size:8px;width:100%;}
+.team-card-footer{align-items:flex-start;flex-direction:column;margin-top:10px;padding-top:10px;}
+.team-footer-actions{width:100%;}
+.team-footer-actions button{flex:1;white-space:normal;padding:8px 6px;font-size:8px;}
+@media(max-width:760px){
+  .team-roster-grid{grid-template-columns:minmax(0,1fr);}
+  .roster-edit-wrap table{min-width:0;}
+}
+`;
+
+
+const lineupEntryStyle = document.createElement("style");
+lineupEntryStyle.textContent = `.lineup-entry-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--border,#e8edf4)}.lineup-entry-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}.lineup-entry-card{min-width:0;border:1px solid #dce6f5;border-radius:10px;overflow:hidden;background:#fbfdff}.away-entry{border-color:#e4ddf4;background:#fdfcff}.lineup-entry-title{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;background:#edf4ff;color:#315b9a}.away-entry .lineup-entry-title{background:#f2edff;color:#6951a1}.lineup-entry-title b{font-size:11px}.lineup-entry-title small{font-size:8px;opacity:.75}.lineup-entry-table-wrap{width:100%;overflow-x:auto}.lineup-entry-table{width:100%;border-collapse:collapse;font-size:9px}.lineup-entry-table th,.lineup-entry-table td{padding:8px 7px;text-align:left;border-bottom:1px solid #e9eef5;white-space:nowrap}.lineup-entry-table th{font-size:8px;color:#8491a4;background:#f7f9fc}.lineup-entry-table td:first-child{font-weight:700;color:#596b83}.lineup-entry-table select{width:100%;min-width:105px;border:1px solid #dce4ef;border-radius:5px;padding:6px;background:white;color:#33445c;font:9px 'DM Sans'}.lineup-entry-table td:nth-child(3),.lineup-entry-table td:nth-child(4){font-weight:700;color:#405b83}.theme-dark .lineup-entry-card{background:#17253a;border-color:#344965}.theme-dark .away-entry{background:#201d35;border-color:#51446f}.theme-dark .lineup-entry-title{background:#20365b;color:#dce9ff}.theme-dark .away-entry .lineup-entry-title{background:#30274e;color:#e2d9ff}.theme-dark .lineup-entry-table th{background:#1d2c43;color:#a9bad0}.theme-dark .lineup-entry-table td{border-color:#34445b;color:#d6e1ef}.theme-dark .lineup-entry-table select{background:#203047;color:#e3edfc;border-color:#465d7a}@media(max-width:760px){.lineup-entry-grid{grid-template-columns:1fr}}`;
+document.head.appendChild(lineupEntryStyle);
+
+
+const lineupCollapseStyle = document.createElement("style");
+lineupCollapseStyle.textContent = `.lineup-entry-section{margin:0 0 18px;padding:0;border:1px solid var(--border,#e8edf4);border-radius:10px;overflow:hidden}.lineup-collapse-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px 16px;border:0;background:var(--panel,#fff);color:var(--text,#243247);text-align:left;cursor:pointer}.lineup-collapse-toggle>span:first-child{display:flex;flex-direction:column;gap:3px}.lineup-collapse-toggle b{font-size:13px}.lineup-collapse-toggle small{font-size:10px;color:var(--muted,#8491a4)}.lineup-chevron{width:27px;height:27px;display:grid;place-items:center;border-radius:50%;background:#edf4ff;color:#315b9a;font-size:20px;transition:transform .2s}.lineup-chevron.open{transform:rotate(180deg)}.lineup-entry-content{padding:0 14px 14px}.lineup-entry-content .lineup-entry-grid{margin-top:4px}.theme-dark .lineup-collapse-toggle{background:#17253a;color:#e3edfc}.theme-dark .lineup-collapse-toggle small{color:#a9bad0}`;
+document.head.appendChild(lineupCollapseStyle);
+const rosterNumberEntryStyle = document.createElement("style");
+rosterNumberEntryStyle.textContent = `.roster-number-entry{display:flex;align-items:center;gap:5px;flex:0 0 auto}.roster-number-entry span{font-size:8px;color:var(--muted,#8491a4);white-space:nowrap}.roster-number-entry input{width:54px;height:30px;border:1px solid #cbd8eb;border-radius:6px;padding:0 5px;text-align:center;background:#fff;color:#263b59;font:700 11px 'DM Sans';outline:none}.roster-number-entry input:focus{border-color:#3978df;box-shadow:0 0 0 2px #3978df22}.theme-dark .roster-number-entry input{background:#203047;border-color:#465d7a;color:#e3edfc}.roster-player-row{gap:8px}.roster-player-id{min-width:0;flex:1}.roster-player-id b{overflow-wrap:anywhere}@media(max-width:520px){.roster-number-entry{flex-direction:column;align-items:flex-end;gap:2px}.roster-number-entry span{font-size:7px}.roster-number-entry input{width:50px}}`;
+document.head.appendChild(rosterNumberEntryStyle);
+
+const rosterFinalStyle = document.createElement("style");
+rosterFinalStyle.textContent = `
+.team-roster-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px!important;align-items:start}
+.team-roster-card{min-width:0;padding:12px!important}
+.roster-edit-wrap{max-height:none!important;height:auto!important;overflow:visible!important}
+.roster-edit-wrap table{width:100%;table-layout:fixed}
+.roster-edit-wrap th{font-size:8px;padding:6px 4px}
+.roster-edit-wrap td{padding:3px 3px}
+.roster-input{height:27px;font-size:9px}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:24%}.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:51%}.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:25%}
+.team-card-footer{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:space-between!important}
+.roster-save-all{padding:9px 16px!important}
+@media(max-width:760px){.team-roster-grid{grid-template-columns:1fr!important}.roster-edit-wrap{overflow:visible!important}}
+`;
+document.head.appendChild(rosterFinalStyle);
+
+const rosterAddStyle = document.createElement("style");
+rosterAddStyle.id = "volleydata-v1-9-roster-add";
+rosterAddStyle.textContent = `.team-roster-card,.team-roster-card *{pointer-events:auto}.team-roster-card{position:relative;isolation:isolate}.roster-add-btn,.roster-save-all{position:relative;z-index:5;pointer-events:auto;cursor:pointer}.roster-card-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.roster-add-btn{border:1px solid #d9e5f7;background:#f3f7ff;color:#2865dc;border-radius:7px;padding:8px 10px;font:800 9px 'DM Sans';white-space:nowrap;cursor:pointer}.roster-add-btn:disabled{opacity:.45;cursor:not-allowed}.theme-dark .roster-add-btn{background:#20365b;border-color:#3a587e;color:#c2d7ff}@media(max-width:700px){.roster-card-actions{flex-direction:column;align-items:flex-end}.team-card-top{flex-wrap:wrap}}`;
+document.head.appendChild(rosterAddStyle);
+
+
+const rosterManagementStyle = document.createElement("style");
+rosterManagementStyle.textContent = `.roster-edit-wrap{overflow:visible!important}.roster-edit-wrap table{min-width:0!important;table-layout:fixed}.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:16%}.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:31%}.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:16%}.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:19%}.roster-edit-wrap th:nth-child(5),.roster-edit-wrap td:nth-child(5){width:18%}.roster-role-select{min-width:0!important}.roster-delete-btn{border:1px solid #f0caca;background:#fff4f4;color:#bd3d3d;border-radius:5px;padding:6px 5px;font:700 8px 'DM Sans';cursor:pointer}.roster-delete-btn:disabled{opacity:.35;cursor:not-allowed}.theme-dark .roster-delete-btn{background:#43272b;border-color:#714047;color:#ffb7bd}`;
+document.head.appendChild(rosterManagementStyle);
+
+
+
+const liveScoutingUpgradeStyle = document.createElement("style");
+liveScoutingUpgradeStyle.textContent = `.serve-indicator{display:block!important;font-size:7px!important;font-weight:800;color:#15966a!important;white-space:nowrap}.serve-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:10px;border:1px solid #e2eaf5;border-radius:8px;background:#f7faff}.serve-control>span{font-size:8px;font-weight:800;letter-spacing:.6px;color:#8491a4}.serve-control>b{font-size:10px;color:#2d5eaa}.serve-control>small{flex:1 1 100%;font-size:8px;color:#8995a6}.serve-control .outline-btn{margin-left:auto;padding:7px 9px;font-size:8px}.scout-event-summary{margin-top:13px;padding-top:11px;border-top:1px solid #edf0f5}.scout-event-summary>b{font:800 10px Manrope;color:#344056}.scout-event-summary>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}.scout-event-summary span{display:flex;justify-content:space-between;gap:5px;padding:7px;border:1px solid #edf0f5;border-radius:6px;background:#fbfcfe;font-size:8px;color:#77859a}.scout-event-summary strong{color:#2f5fa9;font-size:10px}.theme-dark .serve-control{background:#172740;border-color:#30435d}.theme-dark .serve-control>b,.theme-dark .scout-event-summary>b{color:#dce9ff}.theme-dark .serve-control>small{color:#9aabc2}.theme-dark .scout-event-summary{border-color:#30435d}.theme-dark .scout-event-summary span{background:#1b2b41;border-color:#30435d;color:#b7c6da}.theme-dark .scout-event-summary strong{color:#8eb4ff}@media(max-width:600px){.scout-event-summary>div{grid-template-columns:repeat(2,minmax(0,1fr))}.serve-control .outline-btn{margin-left:0}}`;
+document.head.appendChild(liveScoutingUpgradeStyle);
+
+const lineupNumberInputStyle = document.createElement("style");
+lineupNumberInputStyle.textContent = `.lineup-number-input{width:58px;max-width:100%;height:30px;border:1px solid #a8bee8;border-radius:6px;padding:4px 6px;text-align:center;background:#fff;color:#263b59;font:700 11px 'DM Sans'}.lineup-empty-hint{color:#9aa6b6;font-size:8px}.lineup-apply-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px}.lineup-apply-row small{font-size:8px;color:#7d8ba0}.lineup-apply-btn{white-space:nowrap;padding:9px 12px;font-size:9px}.theme-dark .lineup-number-input{background:#203047;color:#e3edfc;border-color:#465d7a}@media(max-width:760px){.lineup-apply-row{align-items:stretch;flex-direction:column}.lineup-apply-btn{width:100%}}`;
+document.head.appendChild(lineupNumberInputStyle);
+
+/* Safe interaction layer: avoid assigning z-index/position to every form control.
+   This prevents controls from creating overlapping stacking contexts. */
+const globalClickabilityPatch = document.createElement("style");
+globalClickabilityPatch.textContent = `
+  #root { min-height:100vh; }
+  #root .app { min-height:100vh; }
+  #root button, #root input, #root select, #root textarea { pointer-events:auto; }
+  #root button { cursor:pointer; touch-action:manipulation; }
+  #root .sidebar { z-index:30; }
+  #root .modal-backdrop { z-index:1000; }
+  #root .modal-backdrop > .player-modal { position:relative; z-index:1001; }
+  #root .chart-gridlines, #root .chart-plot svg { pointer-events:none; }
+  #root .content, #root main, #root .workspace, #root .teams-workspace, #root .team-roster-grid { position:relative; z-index:1; }
+  #root .team-roster-card button, #root .team-roster-card input, #root .team-roster-card select { position:relative; z-index:2; }
+  #root .modal-backdrop { pointer-events:auto; }
+  #root .modal-backdrop form, #root .modal-backdrop button, #root .modal-backdrop input, #root .modal-backdrop select { pointer-events:auto; }
+`;
+document.head.appendChild(globalClickabilityPatch);
+
+const manualCourtStyle = document.createElement("style");
+manualCourtStyle.textContent = `.manual-court-layout{display:block}.manual-court-layout .volleyball-court{width:100%}.manual-player-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;cursor:pointer;padding:9px 4px;border:1px dashed #9bb5dc;background:#f4f8ff;color:#315b91;min-height:76px}.manual-player-box b{font-size:14px}.manual-player-box span{font-size:9px;font-weight:700}.manual-player-box:disabled{opacity:.45;cursor:not-allowed}.away-half .manual-player-box{border-color:#b8a7df;background:#f7f3ff;color:#6951a1}.theme-dark .manual-player-box{background:#20365b;color:#e3edfc;border-color:#5274a4}.theme-dark .away-half .manual-player-box{background:#30274e;color:#e2d9ff;border-color:#7866a7}.court-player-backdrop{z-index:10000}.court-player-modal{max-width:480px}.court-player-modal .player-form-grid{grid-template-columns:1fr 1fr;gap:12px;padding:18px 0}.court-player-modal label{display:flex;flex-direction:column;gap:6px;font-size:11px;font-weight:700}.court-player-modal input,.court-player-modal select{height:40px;border:1px solid #d6e0ed;border-radius:7px;padding:8px;background:#fff;color:#263b59}.court-player-modal .modal-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}@media(max-width:600px){.court-player-modal .player-form-grid{grid-template-columns:1fr}}`;
+document.head.appendChild(manualCourtStyle);
+
+
+/* VOLLEYDATA v1.15 — refreshed professional court visual */
+const courtVisualRefresh = document.createElement("style");
+courtVisualRefresh.textContent = `
+/* Realistic indoor volleyball court: 18 x 9 m, two 9 x 9 m sides */
+.court-panel{background:linear-gradient(145deg,#fff 0%,#f4f7fb 100%);border:1px solid #dce5f0;border-radius:18px;box-shadow:0 12px 32px rgba(24,45,78,.08)}
+.court-panel .panel-head{padding-bottom:15px;border-bottom:1px solid #e8edf5;margin-bottom:18px}
+.manual-court-layout{padding:6px 2px 2px}
+.manual-court-layout .court-layout{display:block}
+.manual-court-layout .volleyball-court{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr);gap:0;width:100%;min-height:390px;padding:15px;border:0;border-radius:13px;overflow:hidden;background:linear-gradient(135deg,#10243e,#1b3554 52%,#10243e);box-shadow:0 16px 28px rgba(14,32,56,.2),inset 0 0 0 1px rgba(255,255,255,.16)}
+.manual-court-layout .court-half{position:relative;z-index:1;min-width:0;display:flex;flex-direction:column;padding:20px 15px 16px;gap:12px;overflow:hidden;background-color:#c98b4e;background-image:repeating-linear-gradient(0deg,rgba(104,59,25,.10) 0 1px,transparent 1px 15px),linear-gradient(135deg,#e7b979,#c98a4c)}
+.manual-court-layout .away-half{background-color:#b87554;background-image:repeating-linear-gradient(0deg,rgba(104,45,31,.10) 0 1px,transparent 1px 15px),linear-gradient(135deg,#d99b76,#b96f50)}
+/* Sidelines/end lines and attack line (3 m from the net) */
+.manual-court-layout .court-half:before{content:"";position:absolute;inset:10px;border:2px solid rgba(255,255,255,.94);pointer-events:none;z-index:1}
+.manual-court-layout .court-half:after{content:"";position:absolute;top:10px;bottom:10px;width:2px;left:auto;right:33.333%;background:rgba(255,255,255,.95);box-shadow:0 0 0 1px rgba(90,55,25,.12);pointer-events:none;z-index:1}
+.manual-court-layout .away-half:after{left:33.333%;right:auto}
+.manual-court-layout .court-team-label{position:relative;z-index:2;align-self:center;max-width:90%;padding:6px 14px;border-radius:30px;background:rgba(20,43,68,.82);border:1px solid rgba(255,255,255,.35);color:#fff;font-size:9px;font-weight:900;letter-spacing:1px}
+.manual-court-layout .player-grid{position:relative;z-index:2;flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(105px,1fr));gap:10px;padding:5px 0}
+.manual-court-layout .manual-player-box{position:relative;z-index:2;min-width:0;min-height:88px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px 4px;border:1px solid rgba(255,255,255,.9);border-radius:10px;background:linear-gradient(155deg,rgba(250,253,255,.97),rgba(220,237,249,.95));color:#17456a;box-shadow:0 5px 12px rgba(68,47,24,.17),inset 0 1px 0 #fff;cursor:pointer;transition:transform .18s,box-shadow .18s}
+.manual-court-layout .manual-player-box:hover{transform:translateY(-2px);box-shadow:0 9px 17px rgba(37,48,65,.24)}
+.manual-court-layout .manual-player-box small{display:inline-flex;padding:4px 8px;border-radius:20px;background:#dcebf6;color:#54738e;font-size:7px;font-weight:900;letter-spacing:.7px}
+.manual-court-layout .manual-player-box b{font:900 22px Manrope,sans-serif;line-height:1;color:#17456a;max-width:100%;overflow-wrap:anywhere}
+.manual-court-layout .manual-player-box span{font-size:9px;font-weight:800;color:#52718a}
+.manual-court-layout .away-half .manual-player-box{background:linear-gradient(155deg,#fffaf7,#f7dfd7);color:#843f3b}
+.manual-court-layout .away-half .manual-player-box small{background:#f5dcd5;color:#9b5c53}
+.manual-court-layout .away-half .manual-player-box b{color:#843f3b}
+.manual-court-layout .away-half .manual-player-box span{color:#a36b61}
+.manual-court-layout .court-net{position:relative;z-index:4;margin:-15px 0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.95) 0 2px,rgba(22,39,60,.55) 2px 5px),repeating-linear-gradient(90deg,transparent 0 5px,rgba(255,255,255,.75) 5px 7px);border-left:3px solid #f7fbff;border-right:3px solid #f7fbff;box-shadow:0 0 10px rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center}
+.manual-court-layout .court-net span{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-90deg);padding:6px 10px;border-radius:4px;background:#142b46;color:#fff;font-size:8px;font-weight:900;letter-spacing:2px;white-space:nowrap}
+.manual-court-layout .court-legend{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:13px;padding:10px 13px;border-radius:10px;background:#eef3f9;color:#64758b;font-size:9px}
+.theme-dark .court-panel{background:linear-gradient(145deg,#142238,#101c2e);border-color:#2c405b}
+.theme-dark .court-panel .panel-head{border-color:#2c405b}
+.theme-dark .manual-court-layout .volleyball-court{background:linear-gradient(135deg,#09182b,#183653 55%,#09182b)}
+.theme-dark .manual-court-layout .court-legend{background:#1b2b42;color:#b4c3d7}
+@media(max-width:760px){.manual-court-layout .volleyball-court{min-height:300px;grid-template-columns:minmax(0,1fr) 14px minmax(0,1fr);padding:9px}.manual-court-layout .court-half{padding:14px 8px 10px}.manual-court-layout .court-half:before{inset:7px}.manual-court-layout .court-half:after{top:7px;bottom:7px}.manual-court-layout .player-grid{gap:6px;grid-template-rows:repeat(2,minmax(75px,1fr))}.manual-court-layout .manual-player-box{min-height:70px;padding:6px 2px}.manual-court-layout .manual-player-box b{font-size:17px}.manual-court-layout .manual-player-box span{font-size:8px}.manual-court-layout .court-team-label{font-size:7px;padding:5px 8px}}
+`;
+document.head.appendChild(courtVisualRefresh);
+
+
+/* VOLLEYDATA v1.17 — flat top-down court with two external libero slots */
+const courtTopDownLiberoStyle = document.createElement("style");
+courtTopDownLiberoStyle.textContent = `
+.manual-court-layout{display:grid!important;grid-template-columns:104px minmax(0,1fr) 104px;gap:12px;align-items:stretch}
+.manual-court-layout .volleyball-court{min-height:410px;grid-template-columns:minmax(0,1fr) 12px minmax(0,1fr);padding:12px;border:3px solid #f8fafc;border-radius:5px;background:#eeb66f;box-shadow:0 10px 26px rgba(15,35,65,.16)}
+.manual-court-layout .court-half{padding:13px 10px;gap:8px;background-color:#e7ad67;background-image:repeating-linear-gradient(0deg,rgba(111,68,31,.08) 0 1px,transparent 1px 14px),linear-gradient(135deg,#f3c681,#dfa15a)}
+.manual-court-layout .away-half{background-color:#e7ad67;background-image:repeating-linear-gradient(0deg,rgba(111,68,31,.08) 0 1px,transparent 1px 14px),linear-gradient(135deg,#f3c681,#dfa15a)}
+.manual-court-layout .court-half:before{inset:4px;border:2px solid #fff}
+.manual-court-layout .court-half:after{top:4px;bottom:4px;width:2px;right:33.333%;background:#fff;box-shadow:none}
+.manual-court-layout .away-half:after{left:33.333%;right:auto}
+.manual-court-layout .player-grid{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(105px,1fr));gap:9px;align-content:stretch}
+.manual-court-layout .manual-player-box{min-height:80px;border:1.5px solid #1763bd;border-radius:9px;background:#f8fbff;color:#123d70;box-shadow:0 3px 7px rgba(25,55,90,.14)}
+.manual-court-layout .manual-player-box small{background:#dcecff;color:#245b9b;font-size:7px}
+.manual-court-layout .manual-player-box b{font-size:21px;color:#123d70}
+.manual-court-layout .manual-player-box span{color:#3e6288}
+.manual-court-layout .away-half .manual-player-box{border-color:#b52f3c;background:#fff9f8;color:#7f1e2b}
+.manual-court-layout .away-half .manual-player-box small{background:#ffe3e4;color:#9b303b}
+.manual-court-layout .away-half .manual-player-box b{color:#7f1e2b}
+.manual-court-layout .away-half .manual-player-box span{color:#98515a}
+.manual-court-layout .court-net{margin:-12px 0;background:repeating-linear-gradient(0deg,#fff 0 2px,#263d5c 2px 5px),repeating-linear-gradient(90deg,transparent 0 5px,#fff 5px 7px);border-left:2px solid #fff;border-right:2px solid #fff}
+.court-libero-box{align-self:center;min-width:0;min-height:94px;padding:9px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;border:2px solid #1681e7;border-radius:10px;background:linear-gradient(160deg,#f5faff,#dcecff);color:#174e88;cursor:pointer;box-shadow:0 5px 12px rgba(20,50,90,.12);text-align:center}
+.court-libero-box small{font-size:8px;font-weight:900;letter-spacing:.4px}.court-libero-box b{font:900 23px Manrope}.court-libero-box span{font-size:8px;font-weight:800}
+.away-libero-card{border-color:#d34a52;background:linear-gradient(160deg,#fff8f7,#ffe3e0);color:#96313a}
+.theme-dark .court-libero-box{background:#20365b;color:#dce9ff;border-color:#5274a4}.theme-dark .away-libero-card{background:#39232d;color:#ffe1e2;border-color:#a85c68}
+@media(max-width:760px){.manual-court-layout{grid-template-columns:70px minmax(0,1fr) 70px;gap:5px}.manual-court-layout .volleyball-court{min-height:310px;padding:6px;grid-template-columns:minmax(0,1fr) 8px minmax(0,1fr)}.manual-court-layout .court-half{padding:9px 5px}.manual-court-layout .player-grid{gap:5px;grid-template-rows:repeat(2,minmax(70px,1fr))}.manual-court-layout .manual-player-box{min-height:64px;padding:4px 2px}.manual-court-layout .manual-player-box b{font-size:15px}.manual-court-layout .manual-player-box small{font-size:6px}.manual-court-layout .manual-player-box span{font-size:7px}.court-libero-box{min-height:76px;padding:5px 2px}.court-libero-box small{font-size:6px}.court-libero-box b{font-size:18px}.court-libero-box span{font-size:7px}}
+`;
+document.head.appendChild(courtTopDownLiberoStyle);
+
+/* VOLLEYDATA v1.18 — clean white workspace and high-contrast black typography */
+const readableWhiteTheme = document.createElement("style");
+readableWhiteTheme.textContent = `
+html,body,#root{background:#fff!important;color:#111!important}
+#root .app,#root .main,.app-shell,.content,.workspace,main{background:#fff!important;color:#111!important}
+#root .app *{color:#111!important}
+#root .sidebar,#root .topbar,#root .header,#root .content-header,#root .panel,#root .card,#root .stat-card,#root .workspace-card,#root .team-roster-card,#root .court-panel,#root .modal,.modal-content{background-color:#fff!important;color:#111!important;border-color:#d9dee7!important}
+#root input,#root select,#root textarea{background:#fff!important;color:#111!important;border-color:#c7ced8!important}
+#root input::placeholder,#root textarea::placeholder{color:#737b87!important;opacity:1}
+#root button{color:#111!important}
+#root .primary-btn,#root .active-nav,#root .nav-item.active{background:#eaf1fb!important;border-color:#8daed8!important;color:#111!important}
+#root .court-panel{background:#fff!important;border:1px solid #d9dee7!important}
+#root .manual-court-layout .court-team-label{background:#fff!important;color:#111!important;border:1px solid #9aa8ba!important}
+#root .manual-court-layout .court-net span{background:#fff!important;color:#111!important}
+#root .manual-court-layout .court-legend{background:#f2f4f7!important;color:#111!important}
+#root .court-libero-box,#root .away-libero-card{color:#111!important}
+#root .manual-court-layout .manual-player-box,#root .manual-court-layout .manual-player-box b,#root .manual-court-layout .manual-player-box span,#root .manual-court-layout .manual-player-box small{color:#111!important}
+#root .manual-court-layout .away-half .manual-player-box,#root .manual-court-layout .away-half .manual-player-box b,#root .manual-court-layout .away-half .manual-player-box span,#root .manual-court-layout .away-half .manual-player-box small{color:#111!important}
+#root .theme-dark,#root .theme-dark *{color:#111!important}
+#root .theme-dark .app,#root .theme-dark .sidebar,#root .theme-dark .content,#root .theme-dark .panel,#root .theme-dark .card{background:#fff!important}
+`;
+document.head.appendChild(readableWhiteTheme);
+
+createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+
+/* VOLLEYDATA v1.20.1 — correct volleyball front/back court positions */
+const courtPositionLayoutFix = document.createElement("style");
+courtPositionLayoutFix.textContent = `
+.manual-court-layout .player-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:repeat(3,minmax(72px,1fr))!important;gap:8px!important}
+.manual-court-layout .court-half{min-width:0}
+.manual-court-layout .manual-player-box{min-height:72px}
+@media(max-width:760px){.manual-court-layout .player-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:repeat(3,minmax(62px,1fr))!important;gap:5px!important}.manual-court-layout .manual-player-box{min-height:62px}}
+`;
+document.head.appendChild(courtPositionLayoutFix);
+
+
+/* VOLLEYDATA v1.20.6 — square player boxes with readable labels */
+const readableSquareCourtPlayerBoxes = document.createElement("style");
+readableSquareCourtPlayerBoxes.textContent = `
+.manual-court-layout .player-grid{gap:6px!important;align-items:center!important;justify-items:center!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:repeat(3,minmax(100px,1fr))!important}
+.manual-court-layout .manual-player-box{box-sizing:border-box!important;width:100px!important;height:100px!important;min-width:100px!important;min-height:100px!important;max-width:100px!important;max-height:100px!important;aspect-ratio:1/1!important;justify-self:center!important;flex:none!important;padding:6px 4px!important;gap:6px!important;border-radius:8px!important;overflow:visible!important}
+.manual-court-layout .manual-player-box small{display:block!important;max-width:100%!important;padding:4px 5px!important;font-size:7px!important;line-height:1.25!important;letter-spacing:.25px!important;white-space:normal!important;text-align:center!important}
+.manual-court-layout .manual-player-box b{font-size:20px!important;line-height:1.05!important}
+.manual-court-layout .manual-player-box span{display:block!important;max-width:100%!important;font-size:8px!important;line-height:1.2!important;white-space:normal!important;text-align:center!important;overflow-wrap:anywhere!important}
+@media(max-width:760px){.manual-court-layout .player-grid{gap:4px!important;grid-template-rows:repeat(3,minmax(86px,1fr))!important}.manual-court-layout .manual-player-box{width:84px!important;height:84px!important;min-width:84px!important;min-height:84px!important;max-width:84px!important;max-height:84px!important;padding:4px 3px!important;gap:4px!important}.manual-court-layout .manual-player-box small{font-size:6px!important;padding:3px 4px!important}.manual-court-layout .manual-player-box b{font-size:17px!important}.manual-court-layout .manual-player-box span{font-size:7px!important}}
+`;
+document.head.appendChild(readableSquareCourtPlayerBoxes);
+
+
+/* VOLLEYDATA v1.20.7 — per-slot player substitution */
+const slotSubstitutionStyle = document.createElement("style");
+slotSubstitutionStyle.textContent = `
+.manual-court-layout .manual-player-box{position:relative!important;display:flex!important;align-items:stretch!important;justify-content:stretch!important;padding:0!important;overflow:hidden!important}
+.manual-court-layout .manual-player-content{width:100%;height:100%;min-width:0;min-height:0;display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:7px 5px 17px;border:0;background:transparent;color:inherit;cursor:pointer}
+.manual-court-layout .slot-substitute-btn{position:absolute;right:4px;bottom:3px;width:23px;height:21px;padding:0;border:1px solid #b8c8dc;border-radius:6px;background:#fff;color:#245b9b;font-size:12px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.manual-court-layout .away-half .slot-substitute-btn{border-color:#e0b8b8;color:#9b303b}
+.manual-court-layout .slot-substitute-btn:hover{transform:scale(1.06);background:#eaf2ff}
+.slot-substitution-label{display:flex;flex-direction:column;gap:7px;margin:18px 0;font-size:11px;font-weight:800;color:#34445b}
+.slot-substitution-label select{height:42px;border:1px solid #d6e0ed;border-radius:7px;padding:8px;background:#fff;color:#263b59;font:12px 'DM Sans',sans-serif}
+@media(max-width:760px){.manual-court-layout .manual-player-content{gap:3px;padding:5px 3px 16px}.manual-court-layout .slot-substitute-btn{width:21px;height:19px;right:3px;bottom:3px;font-size:11px}}
+`;
+document.head.appendChild(slotSubstitutionStyle);
+
+
+const playerStatsStyle = document.createElement("style");
+playerStatsStyle.textContent = `.match-mvp-panel{border:1px solid #dbe7fb;background:linear-gradient(135deg,#f5f8ff,#fff);position:relative;overflow:hidden}.mvp-badge{display:inline-block;background:#fff2cf;color:#94620a;border-radius:20px;padding:6px 11px;font:800 9px 'DM Sans';letter-spacing:.7px}.mvp-main{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:14px 0}.mvp-main h2{font:800 23px Manrope;color:#1d2a40;margin:5px 0}.mvp-main p{font-size:11px;color:#718096;margin:0}.mvp-main>strong{min-width:76px;text-align:center;border-radius:12px;background:#fff;padding:12px;color:#2865dc;font:800 27px Manrope}.mvp-main>strong small{display:block;font:800 8px 'DM Sans';letter-spacing:.6px;color:#8190a5}.mvp-explain,.stats-footnote{font-size:9px;line-height:1.65;color:#77869b;margin:8px 0 0}.player-match-table{max-height:none;overflow-x:auto}.player-match-table table{min-width:1050px}.mini-mvp{display:inline-block;margin-left:6px;padding:3px 5px;border-radius:4px;background:#fff2cf;color:#94620a;font-size:8px;font-weight:800}.theme-dark .match-mvp-panel{background:#17263c;border-color:#304663}.theme-dark .mvp-main h2{color:#e6eefb}.theme-dark .mvp-main>strong{background:#20365b;color:#a9c6ff}.theme-dark .mvp-explain,.theme-dark .stats-footnote{color:#9aabc2}.player-match-stats-workspace{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.player-match-stats-workspace>.dashboard-data-note,.player-match-stats-workspace>.stats-footnote,.player-match-stats-workspace>.empty-state{grid-column:1/-1}.player-side-panel{min-width:0;margin:0;padding:14px}.player-side-panel .panel-head{gap:8px;align-items:flex-start}.player-side-panel .panel-head h2{font-size:13px}.player-side-panel .player-match-table{min-width:0;max-width:100%}.player-side-panel .player-match-table table{min-width:900px}.player-side-panel .empty-table{min-height:130px;display:grid;place-items:center;text-align:center}@media(max-width:900px){.player-match-stats-workspace{grid-template-columns:1fr}}@media(max-width:700px){.mvp-main{align-items:flex-start}.mvp-main h2{font-size:18px}}`;
+document.head.appendChild(playerStatsStyle);
+
+
+/* Automatic libero replacement: preserve existing court geometry; only clarify the active player card. */
+const autoLiberoVisualStyle = document.createElement("style");
+autoLiberoVisualStyle.textContent = `.auto-libero-on-court{border-style:solid;border-width:2px;box-shadow:inset 0 0 0 1px rgba(36,166,126,.12)}.auto-libero-on-court .manual-player-content small{color:#16845f;font-weight:800}.theme-dark .auto-libero-on-court .manual-player-content small{color:#65d6ad}`;
+document.head.appendChild(autoLiberoVisualStyle);
+
+/* v1.25.8 — input nomor pemain tersembunyi di atas scoreboard, terbuka melalui disclosure. */
+const videoLineupDisclosureStyle = document.createElement("style");
+videoLineupDisclosureStyle.textContent = `.video-lineup-disclosure{margin:0 0 10px}.video-lineup-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 13px;border:1px solid var(--border-color,#dbe3ef);border-radius:10px;background:var(--panel-bg,#fff);color:var(--text-primary,#20304a);text-align:left;cursor:pointer}.video-lineup-toggle span{display:flex;flex-direction:column;gap:3px;min-width:0}.video-lineup-toggle b{font-size:12px}.video-lineup-toggle small{font-size:9px;color:var(--muted,#718096)}.video-lineup-toggle>strong{font-size:10px;white-space:nowrap;color:#2468e8}.theme-dark .video-lineup-toggle{background:#111d30;color:#e4edfa;border-color:#31435d}.video-lineup-number-panel{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px;padding:12px;border:1px solid var(--border-color,#dbe3ef);border-radius:10px;background:var(--panel-bg,#fff)}.theme-dark .video-lineup-number-panel{background:#111d30;border-color:#31435d}.video-lineup-number-team{min-width:0}.video-lineup-number-team h3{margin:0 0 8px;text-align:center;font-size:10px;font-weight:900;color:#2468e8}.video-lineup-number-team.away h3{color:#8056c7}.video-lineup-number-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;max-width:220px;margin:0 auto}.video-lineup-number-grid label{display:flex;align-items:center;justify-content:center;gap:3px;min-width:0}.video-lineup-number-grid label span{font-size:8px;color:var(--muted,#718096);font-weight:800}.video-lineup-number-grid input,.video-lineup-reserve input{box-sizing:border-box;width:48px;max-width:100%;height:29px;padding:3px 4px;border:1px solid var(--border-color,#ccd6e5);border-radius:6px;background:var(--panel-bg,#fff);color:var(--text-primary,#20304a);font:700 11px 'DM Sans';text-align:center}.video-lineup-reserve{display:flex;align-items:center;justify-content:center;gap:9px;margin-top:9px}.video-lineup-reserve span{font-size:9px;font-weight:800;color:var(--muted,#718096)}.video-lineup-draft-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;padding-top:4px}.video-lineup-draft-actions button{min-height:34px;font-size:10px}@media(max-width:560px){.video-lineup-number-panel{grid-template-columns:1fr}.video-lineup-draft-actions{grid-column:1}.video-lineup-toggle{align-items:flex-start}.video-lineup-number-grid{max-width:250px}}`;
+document.head.appendChild(videoLineupDisclosureStyle);

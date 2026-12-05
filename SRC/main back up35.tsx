@@ -1,0 +1,669 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+
+type Page = "Dashboard" | "Roster Pemain" | "Players" | "Matches" | "Live Scouting" | "Player Statistics" | "Team Statistics" | "Match Analysis" | "Reports";
+type Player = { id:number; no:number; name:string; team:string; pos:string; rosterRole?:"Inti"|"Libero"|"Cadangan"; age:number; height:number; weight:number; dominant:string; status:string; matches:number; attack:number; ace:number; block:number; dig:number; assist:number; errors:number };
+type TeamPlayerDraft = { team:string; no:number; name:string; pos:string; role?:"Inti"|"Libero"|"Cadangan" };
+
+const nav: { label: Page; icon: string }[] = [
+  { label: "Dashboard", icon: "▦" }, { label: "Roster Pemain", icon: "◈" },
+  { label: "Players", icon: "♙" }, { label: "Matches", icon: "▤" },
+  { label: "Live Scouting", icon: "◎" }, { label: "Player Statistics", icon: "▥" },
+  { label: "Team Statistics", icon: "▧" }, { label: "Match Analysis", icon: "⌁" },
+  { label: "Reports", icon: "▱" },
+];
+
+function App() {
+  const [page, setPage] = useState<Page>("Dashboard");
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try { return (localStorage.getItem("volleydata-theme") as "light" | "dark") || "light"; }
+    catch { return "light"; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("volleydata-theme", theme); } catch {}
+  }, [theme]);
+  const [teamFilter, setTeamFilter] = useState("All Teams");
+  const [search, setSearch] = useState("");
+  const [notice, setNotice] = useState("");
+  const [homeScore, setHomeScore] = useState(0);
+  const [awayScore, setAwayScore] = useState(0);
+  const [setNumber, setSetNumber] = useState(1);
+  const [homeName, setHomeName] = useState("");
+  const [awayName, setAwayName] = useState("");
+  const [homeLineup, setHomeLineup] = useState(["", "", "", "", "", ""]);
+  const [homeLineupNumbers, setHomeLineupNumbers] = useState(["", "", "", "", "", "", "", ""]);
+  const [showLineupTable, setShowLineupTable] = useState(false);
+  const [editingCourtSlot, setEditingCourtSlot] = useState<{side:"Home"|"Away";index:number}|null>(null);
+  const [courtNumberDraft, setCourtNumberDraft] = useState("");
+  const [courtPositionDraft, setCourtPositionDraft] = useState("OH");
+  const [awayLineup, setAwayLineup] = useState(["", "", "", "", "", ""]);
+  const [awayLineupNumbers, setAwayLineupNumbers] = useState(["", "", "", "", "", "", "", ""]);
+  const [homeLibero, setHomeLibero] = useState("");
+  const [awayLibero, setAwayLibero] = useState("");
+  const [homeReserve, setHomeReserve] = useState("");
+  const [awayReserve, setAwayReserve] = useState("");
+  const [scoreHistory, setScoreHistory] = useState<{home:number;away:number;servingSide:"Home"|"Away";homeLineup:string[];awayLineup:string[]}[]>([]);
+  const [servingSide, setServingSide] = useState<"Home"|"Away">(() => { try { return (localStorage.getItem("volleydata-serving-side") as "Home"|"Away") || "Home"; } catch { return "Home"; } });
+  const [scoutEvents, setScoutEvents] = useState<{id:number;side:"Home"|"Away";player:string;action:string;result:string;set:number;time:string;pointSide:"Home"|"Away"|null}[]>(() => { try { return JSON.parse(localStorage.getItem("volleydata-scout-events") || "[]"); } catch { return []; } });
+  const [scoutLog, setScoutLog] = useState<string[]>([]);
+  const [lastScore, setLastScore] = useState<{home:number;away:number}|null>(null);
+  const [scoutAction, setScoutAction] = useState("Servis");
+  const [scoutSide, setScoutSide] = useState<"Home"|"Away">("Home");
+  const [scoutPlayer, setScoutPlayer] = useState("");
+  const [scoutResult, setScoutResult] = useState("Ace");
+  const [matchNotes, setMatchNotes] = useState("");
+  const [subSide, setSubSide] = useState<"Home"|"Away">("Home");
+  const [subOut, setSubOut] = useState("");
+  const [subIn, setSubIn] = useState("");
+  const [showPlayerForm, setShowPlayerForm] = useState(false);
+  const [teamNames, setTeamNames] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("volleydata-team-names") || "[]"); } catch { return []; } });
+  const [teamNameDraft, setTeamNameDraft] = useState("");
+  const [teamRows, setTeamRows] = useState<Record<string, TeamPlayerDraft[]>>(() => { try { return JSON.parse(localStorage.getItem("volleydata-team-rows") || "{}"); } catch { return {}; } });
+  const [analysisMode, setAnalysisMode] = useState<"single" | "compare">("compare");
+  const [analysisTeamA, setAnalysisTeamA] = useState("");
+  const [analysisTeamB, setAnalysisTeamB] = useState("");
+  const [selectedPlayer, setSelectedPlayer] = useState<Player | null>(null);
+  const [players, setPlayers] = useState<Player[]>(() => { try { return JSON.parse(localStorage.getItem("volleydata-players") || "[]"); } catch { return []; } });
+  useEffect(() => { try { localStorage.setItem("volleydata-serving-side", servingSide); } catch {} }, [servingSide]);
+  useEffect(() => { try { localStorage.setItem("volleydata-scout-events", JSON.stringify(scoutEvents)); } catch { setNotice("Riwayat scouting tidak dapat disimpan di browser."); } }, [scoutEvents]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("volleydata-team-names", JSON.stringify(teamNames));
+      localStorage.setItem("volleydata-team-rows", JSON.stringify(teamRows));
+      localStorage.setItem("volleydata-players", JSON.stringify(players));
+    } catch { setNotice("Penyimpanan browser penuh atau tidak tersedia. Ekspor/cadangkan data sebelum menutup browser."); }
+  }, [teamNames, teamRows, players]);
+
+  const filteredPlayers = useMemo(() => players.filter(p =>
+    (teamFilter === "All Teams" || p.team === teamFilter) &&
+    `${p.name} ${p.pos} ${p.team} ${p.no}`.toLowerCase().includes(search.toLowerCase())
+  ), [players, teamFilter, search]);
+  const addPlayer = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const num = (key:string) => Number(f.get(key) || 0);
+    const next:Player = { id:Date.now(), no:num("no"), name:String(f.get("name")||""), team:String(f.get("team")||teamNames[0]||""), pos:String(f.get("pos")||"Outside Hitter"), age:num("age"), height:num("height"), weight:num("weight"), dominant:String(f.get("dominant")||"Right"), status:String(f.get("status")||"Active"), matches:num("matches"), attack:num("attack"), ace:num("ace"), block:num("block"), dig:num("dig"), assist:num("assist"), errors:num("errors") };
+    setPlayers(old => [...old,next]); setShowPlayerForm(false); setNotice("Profil atlet berhasil ditambahkan pada sesi ini.");
+  };
+
+  const teamRoster = (team:string) => players.filter(p => p.team === team);
+  const teamMetrics = (team:string) => {
+    const roster = teamRoster(team);
+    return { roster:roster.length, attack:roster.reduce((a,p)=>a+p.attack,0), ace:roster.reduce((a,p)=>a+p.ace,0), block:roster.reduce((a,p)=>a+p.block,0), dig:roster.reduce((a,p)=>a+p.dig,0), assist:roster.reduce((a,p)=>a+p.assist,0), errors:roster.reduce((a,p)=>a+p.errors,0) };
+  };
+  const createTeam = (e:React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const name = teamNameDraft.trim();
+    if (!name) return;
+    if (teamNames.some(t => t.toLowerCase() === name.toLowerCase())) { setNotice("Nama tim tersebut sudah terdaftar."); return; }
+    if (teamNames.length >= 2) { setNotice("Untuk analisis ini, maksimal dua tim dapat didaftarkan."); return; }
+    setTeamNames(old => [...old, name]);
+    setTeamRows(old => ({ ...old, [name]: Array.from({length:6}, () => ({team:name,no:0,name:"",pos:"OH",role:"Inti" as const})) }));
+    if (!analysisTeamA) setAnalysisTeamA(name); else if (!analysisTeamB) setAnalysisTeamB(name);
+    setTeamNameDraft(""); setNotice(`Tim ${name} berhasil dibuat dengan 6 baris pemain awal.`);
+  };
+  const renameTeam = (oldName:string, rawName:string) => {
+    const newName = rawName.trim();
+    if (!newName || newName === oldName) return;
+    if (teamNames.some(t => t.toLowerCase() === newName.toLowerCase() && t !== oldName)) {
+      setNotice("Nama tim tersebut sudah digunakan. Gunakan nama yang berbeda.");
+      return;
+    }
+    setTeamNames(old => old.map(t => t === oldName ? newName : t));
+    setTeamRows(old => {
+      const next = {...old};
+      const rows = next[oldName] || [];
+      delete next[oldName];
+      next[newName] = rows.map(row => ({...row, team:newName}));
+      return next;
+    });
+    setPlayers(old => old.map(player => player.team === oldName ? {...player, team:newName} : player));
+    if (homeName === oldName) setHomeName(newName);
+    if (awayName === oldName) setAwayName(newName);
+    if (analysisTeamA === oldName) setAnalysisTeamA(newName);
+    if (analysisTeamB === oldName) setAnalysisTeamB(newName);
+    setNotice(`Nama tim berhasil diperbarui menjadi ${newName}.`);
+  };
+  const updateTeamRow = (team:string, index:number, key:"no"|"name"|"pos"|"role", value:string) => {
+    setTeamRows(old => {
+      const current = old[team] || [];
+      const base = current.length ? [...current] : [
+        ...teamRoster(team).map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti" as const})),
+        ...Array.from({length:Math.max(0,6-teamRoster(team).length)},()=>({team,no:0,name:"",pos:"OH",role:"Inti" as const}))
+      ];
+      while (base.length <= index) base.push({team,no:0,name:"",pos:"OH",role:"Inti" as const});
+      base[index] = {...base[index],[key]:key==="no"?(value===""?0:Number(value)):value};
+      return {...old,[team]:base};
+    });
+  };
+  const saveTeamRow = (team:string, index:number) => {
+    const row = teamRows[team]?.[index];
+    if (!row || !row.name.trim() || !Number.isFinite(row.no) || row.no < 0) { setNotice("Lengkapi nomor punggung dan nama pemain terlebih dahulu."); return; }
+    const roster = teamRoster(team);
+    if (roster.length >= 25) { setNotice(`${team} sudah mencapai batas maksimal 25 pemain.`); return; }
+    if (roster.some(p=>p.no===row.no)) { setNotice(`Nomor punggung ${row.no} sudah digunakan di ${team}.`); return; }
+    const posMap:Record<string,string>={OH:"Outside Hitter",OP:"Opposite",S:"Setter",L:"Libero",MD:"Middle Blocker"};
+    const draft:Player={id:Date.now()+index,no:row.no,name:row.name.trim(),team,pos:posMap[row.pos]||row.pos,age:0,height:0,weight:0,dominant:"Right",status:"Active",matches:0,attack:0,ace:0,block:0,dig:0,assist:0,errors:0};
+    setPlayers(old=>[...old,draft]);
+    setTeamRows(old=>({...old,[team]:old[team].map((r,i)=>i===index?{team,no:0,name:"",pos:"OH",role:"Inti" as const}:r)}));
+    setNotice(`Pemain ${draft.name} berhasil disimpan ke ${team}.`);
+  };
+  const deleteRosterPlayer = (team:string, index:number) => {
+    const rows = teamRows[team] || [];
+    const row = rows[index];
+    if (!row || (!row.name.trim() && !row.no)) return;
+    const match = teamRoster(team).find(p => p.no === row.no && p.name === row.name.trim());
+    if (match) {
+      const updated = players.filter(p => p.id !== match.id);
+      setPlayers(updated);
+      try { localStorage.setItem("volleydata-players", JSON.stringify(updated)); } catch {}
+    }
+    const updatedRows = {...teamRows, [team]: rows.map((r,i)=>i===index?{team,no:0,name:"",pos:"OH",role:"Inti" as const}:r)};
+    setTeamRows(updatedRows);
+    try { localStorage.setItem("volleydata-team-rows", JSON.stringify(updatedRows)); } catch {}
+    setNotice(`Data pemain pada baris ${index+1} di ${team} telah dihapus.`);
+  };
+  const addTeamRow = (team:string) => {
+    const rosterCount = teamRoster(team).length;
+    const rows = teamRows[team] || [];
+    const lastFilled = rows.reduce((last,row,index) => row.name.trim() || row.no > 0 ? index + 1 : last, 0);
+    const visibleCount = Math.max(6, rosterCount, lastFilled);
+    if (visibleCount >= 25) { setNotice(`${team} sudah mencapai batas maksimal 25 pemain.`); return; }
+    const normalized = Array.from({length:visibleCount},(_,i)=>rows[i]||({team,no:0,name:"",pos:"OH",role:"Inti" as const}));
+    setTeamRows(old=>({...old,[team]:[...normalized,{team,no:0,name:"",pos:"OH",role:"Inti" as const}]}));
+    setNotice(`Satu baris pemain ditambahkan untuk ${team}.`);
+  };
+  const saveTeamRoster = (team:string) => {
+    const storedRows = teamRows[team] || [];
+    const hasDraft = storedRows.some(row=>row.name.trim()||row.no>0);
+    const rows = hasDraft ? storedRows : [...teamRoster(team).map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti"})), ...Array.from({length:Math.max(0,25-teamRoster(team).length)},()=>({team,no:0,name:"",pos:"OH",role:"Inti" as const}))];
+    const filled = rows.filter(row => row.name.trim() || row.no > 0);
+    if (filled.length < 1) { setNotice(`Isi minimal satu pemain ${team} sebelum menyimpan.`); return; }
+    if (filled.length > 25) { setNotice(`${team} maksimal memiliki 25 pemain.`); return; }
+    if (filled.some(row => !row.name.trim() || !Number.isInteger(row.no) || row.no < 0 || row.no > 99)) {
+      setNotice("Lengkapi nama, nomor punggung, dan posisi setiap pemain yang diisi."); return;
+    }
+    const allNumbers = filled.map(row => row.no);
+    if (new Set(allNumbers).size !== allNumbers.length) { setNotice(`Ada nomor punggung yang sama di ${team}. Periksa kembali sebelum menyimpan.`); return; }
+    const posMap:Record<string,string>={OH:"Outside Hitter",OP:"Opposite",S:"Setter",L:"Libero",MD:"Middle Blocker"};
+    const existing = teamRoster(team);
+    const updatedRoster:Player[] = filled.map((row,index)=>{
+      const previous = existing.find(player=>player.no===row.no || player.name.trim().toLowerCase()===row.name.trim().toLowerCase());
+      return {...(previous || {id:Date.now()+index,no:row.no,name:row.name.trim(),team,pos:posMap[row.pos]||row.pos,age:0,height:0,weight:0,dominant:"Right",status:"Active",matches:0,attack:0,ace:0,block:0,dig:0,assist:0,errors:0}), no:row.no, name:row.name.trim(), team, pos:posMap[row.pos]||row.pos, rosterRole:row.role||"Inti"};
+    });
+    const updatedPlayers = [...players.filter(player=>player.team!==team), ...updatedRoster];
+    try {
+      localStorage.setItem("volleydata-team-names", JSON.stringify(teamNames));
+      const updatedRows = {...teamRows,[team]:rows};
+      localStorage.setItem("volleydata-team-rows", JSON.stringify(updatedRows));
+      localStorage.setItem("volleydata-players", JSON.stringify(updatedPlayers));
+      setTeamRows(updatedRows);
+      setPlayers(updatedPlayers);
+      setNotice(`${updatedRoster.length} pemain ${team} berhasil disimpan. Data tetap tampil di Roster Pemain dan tersedia di Live Scouting.`);
+    } catch {
+      setNotice("Daftar pemain belum dapat disimpan. Periksa ruang penyimpanan browser.");
+    }
+  };
+
+  const scoutingRoster = (side:"Home"|"Away") => players.filter(p => p.team === (side === "Home" ? homeName : awayName));
+  const playerLabel = (p:Player) => `#${p.no} ${p.name} · ${p.pos}`;
+  const assignRosterNumber = (side:"Home"|"Away", rawNumber:string) => {
+    const number = Number(rawNumber);
+    if (!rawNumber.trim() || !Number.isInteger(number) || number < 0 || number > 99) { setNotice("Masukkan nomor punggung 0–99."); return false; }
+    const player = scoutingRoster(side).find(p => p.no === number);
+    if (!player) { setNotice(`Nomor punggung ${number} tidak ditemukan di roster Tim ${side}.`); return false; }
+    const label = playerLabel(player);
+    const lineup = side === "Home" ? homeLineup : awayLineup;
+    const libero = side === "Home" ? homeLibero : awayLibero;
+    const reserve = side === "Home" ? homeReserve : awayReserve;
+    if (lineup.includes(label) || libero === label || reserve === label) { setNotice(`${label} sudah ditempatkan di susunan ${side}.`); return false; }
+    const role = player.rosterRole || (player.pos.toLowerCase().includes("libero") ? "Libero" : "Inti");
+    if (role === "Libero") {
+      if (libero) { setNotice(`Slot libero ${side} sudah terisi. Kosongkan slot terlebih dahulu.`); return false; }
+      (side === "Home" ? setHomeLibero : setAwayLibero)(label);
+      setNotice(`${label} otomatis ditempatkan pada slot Libero ${side}.`);
+      return true;
+    }
+    if (role === "Cadangan") {
+      if (reserve) { setNotice(`Slot pemain tambahan ${side} sudah terisi. Kosongkan slot terlebih dahulu.`); return false; }
+      (side === "Home" ? setHomeReserve : setAwayReserve)(label);
+      setNotice(`${label} otomatis ditempatkan di luar lapangan sebagai pemain tambahan ${side}.`);
+      return true;
+    }
+    const emptyIndex = lineup.findIndex(value => !value);
+    if (emptyIndex < 0) { setNotice(`Enam posisi lapangan Tim ${side} sudah terisi. Atur peran pemain menjadi Cadangan untuk slot tambahan.`); return false; }
+    (side === "Home" ? setHomeLineup : setAwayLineup)(old => old.map((value,index) => index === emptyIndex ? label : value));
+    setNotice(`${label} otomatis masuk ke posisi Rotasi ${emptyIndex + 1} Tim ${side}.`);
+    return true;
+  };
+  const pageTitle = page === "Dashboard" ? "Dashboard Overview" : page;
+  const comingSoon = ["Matches", "Player Statistics", "Team Statistics", "Reports"].includes(page);
+
+  const rotateLineup = (side:"Home"|"Away") => {
+    const setter = side === "Home" ? setHomeLineup : setAwayLineup;
+    setter(old => old.length === 6 && old.every(Boolean) ? [...old.slice(1), old[0]] : old);
+  };
+  const recordTechnique = () => {
+    if (!scoutPlayer) return;
+    const otherSide = scoutSide === "Home" ? "Away" : "Home";
+    let pointSide: "Home" | "Away" | null = null;
+    if (scoutAction === "Servis" && scoutResult === "Ace") pointSide = scoutSide;
+    else if (scoutAction === "Servis" && scoutResult === "Error") pointSide = otherSide;
+    else if ((scoutAction === "Receive" && scoutResult === "Error") || (scoutAction === "Set" && scoutResult === "Error") || (scoutAction === "Attack" && (scoutResult === "Error" || scoutResult === "Blocked")) || (scoutAction === "Block" && scoutResult === "Error") || (scoutAction === "Dig" && scoutResult === "Gagal") || (scoutAction === "Defense" && scoutResult === "Gagal") || (scoutAction === "Unforced Error" && scoutResult === "Error")) pointSide = otherSide;
+    else if (scoutAction === "Attack" && scoutResult === "Kill") pointSide = scoutSide;
+    else if (scoutAction === "Block" && scoutResult === "Point") pointSide = scoutSide;
+    const time = new Date().toLocaleTimeString();
+    const eventData = {id:Date.now(),side:scoutSide,player:scoutPlayer,action:scoutAction,result:scoutResult,set:setNumber,time,pointSide};
+    setScoutEvents(old=>[eventData,...old]);
+    let event = `${scoutSide} · ${scoutPlayer} · ${scoutAction} · ${scoutResult} · Set ${setNumber} · ${time}`;
+    if (pointSide) {
+      setScoreHistory(h => [...h, {home:homeScore, away:awayScore, servingSide, homeLineup:[...homeLineup], awayLineup:[...awayLineup]}]);
+      if (pointSide === "Home") setHomeScore(v => v + 1); else setAwayScore(v => v + 1);
+      if (pointSide !== servingSide) {
+        rotateLineup(pointSide);
+        setServingSide(pointSide);
+        event += ` · ROTASI ${pointSide} · SERVIS BERPINDAH`;
+      }
+      event += ` · POIN ${pointSide === "Home" ? homeName : awayName} +1`;
+    }
+    setScoutLog(l => [event, ...l]);
+    setNotice(pointSide ? `Poin otomatis untuk ${pointSide === "Home" ? homeName : awayName}.` : `Teknik ${scoutAction} berhasil dicatat tanpa perubahan skor.`);
+  };
+  const undoScore = () => {
+    if (!scoreHistory.length) return;
+    const previous = scoreHistory[scoreHistory.length - 1];
+    setHomeScore(previous.home);
+    setAwayScore(previous.away);
+    setServingSide(previous.servingSide);
+    setHomeLineup(previous.homeLineup);
+    setAwayLineup(previous.awayLineup);
+    setScoreHistory(scoreHistory.slice(0, -1));
+  };
+
+  return <div className={`app theme-${theme}`}>
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">V</div><div><b>VOLLEY<span>DATA</span></b><small>VOLLEYBALL PERFORMANCE</small></div></div>
+      <div className="side-label">WORKSPACE</div>
+      <nav>{nav.map(item => <button key={item.label} className={page === item.label ? "nav-item active" : "nav-item"} onClick={() => setPage(item.label)}><span className="nav-icon">{item.icon}</span>{item.label}{item.label === "Live Scouting" && <i className="live-dot"/>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="status"><span/> SYSTEM ONLINE</div><small>VOLLEYDATA · VERSION 0.1</small></div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="crumb">VOLLEYDATA <span>/</span> <b>{page}</b></div><div className="top-right"><span className="date">PERFORMANCE MANAGEMENT</span><button className="theme-toggle" onClick={() => setTheme(t => t === "light" ? "dark" : "light")} aria-label={theme === "light" ? "Aktifkan mode gelap" : "Aktifkan mode terang"}><span className="theme-toggle-icon">{theme === "light" ? "☾" : "☀"}</span><span>{theme === "light" ? "Dark mode" : "Light mode"}</span><i className="theme-switch"><b/></i></button><div className="avatar">VD</div></div></header>
+      <section className="content">
+        <div className="heading-row"><div><div className="eyebrow">VOLLEYBALL ANALYTICS PLATFORM</div><h1>{pageTitle}</h1><p className="subheading">{page === "Dashboard" ? "Monitor teams, athletes, and performance in one workspace." : `Manage and review ${page.toLowerCase()} data.`}</p></div><div className="heading-actions"><button className="outline-btn" onClick={() => setNotice("Data VOLLEYDATA v0.1 siap dikelola.")}>↻ Refresh</button><button className="primary-btn" onClick={() => page === "Players" ? setShowPlayerForm(true) : setNotice("Fitur tambah data tersedia pada modul Database Atlet.")}>＋ {page === "Players" ? "Tambah Atlet" : "Add New"}</button></div></div>
+        {notice && <div className="notice" onClick={() => setNotice("")}>{notice} <b>×</b></div>}
+        {page === "Dashboard" && <div className="dashboard-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Tampilan dashboard menggunakan data contoh. Angka akan mengikuti database setelah modul penyimpanan terintegrasi.</div>
+          <div className="stats-grid dashboard-kpis">
+            <Stat label="TOTAL TIM TERDAFTAR" value="02" change="Tim putra dan putri · data contoh" icon="◈"/>
+            <Stat label="TOTAL ATLET" value="48" change="Jumlah atlet · data contoh" icon="♙"/>
+            <Stat label="JUMLAH PERTANDINGAN" value="12" change="Pertandingan tercatat · data contoh" icon="▤"/>
+            <Stat label="SESI SCOUTING" value="08" change="Sesi analisis · data contoh" icon="◎"/>
+          </div>
+          <div className="dashboard-main-grid">
+            <div className="panel dashboard-schedule">
+              <div className="panel-head"><div><h2>Jadwal Pertandingan Berikutnya</h2><p>Pertandingan terdekat dalam agenda tim</p></div><span className="schedule-badge">UPCOMING</span></div>
+              <div className="next-match-date"><b>22</b><span><strong>November 2026</strong><small>Contoh jadwal · 15.00 WIB</small></span></div>
+              <div className="match-versus"><div className="match-side"><div className="match-emblem home-emblem">AB</div><b>ABVI Putra</b><small>HOME</small></div><div className="versus-mark">VS</div><div className="match-side"><div className="match-emblem away-emblem">VC</div><b>Volley Club</b><small>AWAY</small></div></div>
+              <div className="match-meta"><span>▣ U-18 Putra</span><span>⌖ GOR Sidoarjo</span></div>
+              <button className="dashboard-action" onClick={() => setPage("Matches")}>Lihat jadwal pertandingan <b>→</b></button>
+            </div>
+            <div className="panel dashboard-results">
+              <div className="panel-head"><div><h2>Hasil Pertandingan Terakhir</h2><p>Ringkasan hasil pertandingan</p></div><button className="text-btn" onClick={() => setPage("Matches")}>Lihat semua →</button></div>
+              <div className="result-item"><div className="result-date">16 NOV<small>2026</small></div><div className="result-detail"><b>ABVI Putra <span>vs</span> Volley Club</b><small>U-18 Putra · Data contoh</small></div><div className="result-score"><b>3 – 1</b><small className="win-label">MENANG</small></div></div>
+              <div className="result-item"><div className="result-date">12 NOV<small>2026</small></div><div className="result-detail"><b>ABVI Putri <span>vs</span> Garuda VC</b><small>U-18 Putri · Data contoh</small></div><div className="result-score"><b>2 – 3</b><small className="loss-label">KALAH</small></div></div>
+              <div className="result-item"><div className="result-date">08 NOV<small>2026</small></div><div className="result-detail"><b>ABVI Putra <span>vs</span> Tunas Muda</b><small>U-18 Putra · Data contoh</small></div><div className="result-score"><b>3 – 0</b><small className="win-label">MENANG</small></div></div>
+            </div>
+          </div>
+          <div className="dashboard-main-grid dashboard-lower-grid">
+            <div className="panel performance-panel">
+              <div className="panel-head"><div><h2>Grafik Perkembangan Performa Tim</h2><p>Tren persentase keberhasilan aksi per pertandingan · ilustrasi</p></div><span className="chart-period">6 PERTANDINGAN</span></div>
+              <div className="performance-chart">
+                <div className="chart-y-labels"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div>
+                <div className="chart-plot"><div className="chart-gridlines"><i/><i/><i/><i/><i/></div><svg viewBox="0 0 600 190" preserveAspectRatio="none" role="img" aria-label="Grafik ilustrasi perkembangan performa tim"><defs><linearGradient id="perfFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#3973df" stopOpacity=".22"/><stop offset="100%" stopColor="#3973df" stopOpacity="0"/></linearGradient></defs><polygon points="0,140 120,118 240,126 360,83 480,68 600,42 600,190 0,190" fill="url(#perfFill)"/><polyline points="0,140 120,118 240,126 360,83 480,68 600,42" fill="none" stroke="#3973df" strokeWidth="3" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round"/>{[[0,140],[120,118],[240,126],[360,83],[480,68],[600,42]].map(([x,y],i)=><circle key={i} cx={x} cy={y} r="4" fill="#fff" stroke="#3973df" strokeWidth="2" vectorEffect="non-scaling-stroke"/>)}</svg><div className="chart-x-labels"><span>Match 1</span><span>Match 2</span><span>Match 3</span><span>Match 4</span><span>Match 5</span><span>Match 6</span></div></div>
+              </div>
+              <div className="chart-insight"><span className="insight-dot"/> Contoh tren: performa meningkat dari 62% menjadi 88%. Bukan hasil pengukuran atlet sebenarnya.</div>
+            </div>
+            <div className="panel match-summary-panel">
+              <div className="panel-head"><div><h2>Ringkasan Statistik Pertandingan</h2><p>Akumulasi statistik · data ilustrasi</p></div><button className="text-btn" onClick={() => setPage("Team Statistics")}>Detail →</button></div>
+              <div className="summary-stat"><div><span className="summary-icon attack-icon">↗</span><span><b>Attack Point</b><small>Poin serangan</small></span></div><strong>126</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon serve-icon">●</span><span><b>Service Ace</b><small>Poin langsung servis</small></span></div><strong>24</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon block-icon">▥</span><span><b>Block Point</b><small>Poin blok</small></span></div><strong>31</strong></div>
+              <div className="summary-stat"><div><span className="summary-icon error-icon">!</span><span><b>Total Error</b><small>Kesalahan sendiri</small></span></div><strong>42</strong></div>
+              <button className="dashboard-action" onClick={() => setPage("Match Analysis")}>Buka analisis pertandingan <b>→</b></button>
+            </div>
+          </div>
+          <div className="panel dashboard-quick-panel"><div className="panel-head"><div><h2>Akses Cepat</h2><p>Buka modul yang sering digunakan</p></div></div><div className="dashboard-quick-links">
+            <button onClick={() => setPage("Roster Pemain")}><span>◈</span><b>Manajemen Tim</b><i>→</i></button>
+            <button onClick={() => setPage("Players")}><span>♙</span><b>Database Atlet</b><i>→</i></button>
+            <button onClick={() => setPage("Live Scouting")}><span>◎</span><b>Live Scouting</b><i>→</i></button>
+            <button onClick={() => setPage("Reports")}><span>▱</span><b>Laporan</b><i>→</i></button>
+          </div></div>
+        </div>}
+        {page === "Roster Pemain" && <div className="teams-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Kelola roster Tim Home dan Tim Away. Isi minimal 6 dan maksimal 25 pemain untuk setiap tim, lalu tekan Simpan Pemain. Data tersimpan di browser dan terhubung ke Live Scouting.</div>
+          <section className="panel team-create-panel"><div className="panel-head"><div><h2>Daftarkan Tim Home dan Away</h2><p>Buat maksimal dua tim untuk digunakan pada Live Scouting.</p></div><span className="count">{teamNames.length}/2 TIM</span></div><form className="team-create-form" onSubmit={createTeam}><input value={teamNameDraft} onChange={e=>setTeamNameDraft(e.target.value)} placeholder={teamNames.length===0?"Nama Tim Home":teamNames.length===1?"Nama Tim Away":"Maksimal dua tim sudah dibuat"} required disabled={teamNames.length>=2}/><button className="primary-btn" type="submit" disabled={teamNames.length>=2}>＋ Buat Tim</button></form></section>
+          <div className="team-roster-grid">{teamNames.map((team,idx)=>{const roster=teamRoster(team);const storedRows=teamRows[team]||[];const hasDraft=storedRows.some(row=>row.name.trim()||row.no>0);const baseRows=hasDraft?storedRows:roster.map(p=>({team,no:p.no,name:p.name,pos:({"Outside Hitter":"OH",Opposite:"OP",Setter:"S",Libero:"L","Middle Blocker":"MD"} as Record<string,string>)[p.pos]||p.pos,role:p.rosterRole||"Inti"}));const lastFilled=baseRows.reduce((last,row,index)=>row.name.trim()||row.no>0?index+1:last,0);const visibleCount=Math.min(25,Math.max(6,roster.length,lastFilled,storedRows.length));const rows=Array.from({length:visibleCount},(_,i)=>baseRows[i]||({team,no:0,name:"",pos:"OH",role:"Inti" as const}));const ready=roster.length>=6;return <section className="panel team-roster-card" key={team}><div className="team-card-top"><div className={`team-card-mark ${idx%2===0?"blue":"purple"}`}>{idx===0?"H":"A"}</div><div className="team-card-title"><label className="team-name-field"><span>{idx===0?"TIM HOME":"TIM AWAY"}</span><input key={team} defaultValue={team} aria-label={`Nama tim ${team}`} onBlur={e=>renameTeam(team,e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter") e.currentTarget.blur();}} /></label><p>Masukkan nomor punggung, nama, dan posisi pemain.</p></div><div className="roster-card-actions"><span className={ready?"tag":"roster-warning"}>{ready?"SIAP DIANALISIS":"MINIMAL 6 PEMAIN"}</span><button type="button" className="roster-add-btn" onClick={()=>addTeamRow(team)} disabled={visibleCount>=25}>＋ Tambah Pemain</button></div></div><div className="roster-progress"><div><b>{rows.filter(row=>row.name.trim()&&row.no>=0).length}/25 terisi</b><span>{rows.filter(row=>row.name.trim()).length<6?`Perlu ${6-rows.filter(row=>row.name.trim()).length} pemain lagi`:"Minimal pemain terpenuhi"}</span></div><i><b style={{width:`${Math.min(rows.filter(row=>row.name.trim()).length/25*100,100)}%`}}/></i></div><div className="roster-table-wrap roster-edit-wrap"><table><thead><tr><th>NO. PUNGGUNG</th><th>NAMA PEMAIN</th><th>POSISI</th><th>PERAN</th><th>AKSI</th></tr></thead><tbody>{rows.map((row,i)=><tr key={`${team}-${i}`}><td><input className="roster-input roster-number" type="number" min="0" max="99" value={row.no||""} placeholder="No." onChange={e=>updateTeamRow(team,i,"no",e.target.value)}/></td><td><input className="roster-input" value={row.name} placeholder={`Nama pemain ${i+1}`} onChange={e=>updateTeamRow(team,i,"name",e.target.value)}/></td><td><select className="roster-input roster-position" value={row.pos} onChange={e=>updateTeamRow(team,i,"pos",e.target.value)}><option value="OH">OH</option><option value="OP">OP</option><option value="S">S</option><option value="L">L</option><option value="MD">MD</option></select></td><td><select className="roster-input roster-role-select" value={row.role||"Inti"} onChange={e=>updateTeamRow(team,i,"role",e.target.value)}><option value="Inti">Inti</option><option value="Libero">Libero</option><option value="Cadangan">Cadangan</option></select></td><td><button type="button" className="roster-delete-btn" title="Hapus pemain" onClick={()=>deleteRosterPlayer(team,i)} disabled={!row.name.trim()&&!row.no}>Hapus</button></td></tr>)}</tbody></table></div><div className="team-card-footer"><span>{roster.length} pemain tersimpan · {visibleCount}/25 baris ditampilkan</span><button className="row-save-btn roster-save-all" type="button" onClick={()=>saveTeamRoster(team)}>✓ Simpan Pemain</button></div></section>})}</div>
+          {teamNames.length===0&&<div className="panel empty-team-state"><div>◈</div><h3>Belum ada roster pemain</h3><p>Buat Tim Home dan Tim Away terlebih dahulu untuk mulai mengisi daftar pemain.</p></div>}
+        </div>}
+        {page === "Match Analysis" && <div className="analysis-workspace"><div className="panel analysis-selector"><div className="panel-head"><div><h2>Mode Analisis Tim</h2><p>Pilih analisis satu tim atau perbandingan dua tim.</p></div><span className="count">TEAM ANALYSIS</span></div><div className="analysis-mode-tabs"><button className={analysisMode==="single"?"active":""} onClick={()=>setAnalysisMode("single")}>◎ Analisis 1 Tim</button><button className={analysisMode==="compare"?"active":""} onClick={()=>setAnalysisMode("compare")}>⇄ Analisis 2 Tim</button></div><div className="analysis-team-selects"><label>{analysisMode==="single"?"PILIH TIM":"TIM A"}<select value={analysisTeamA} onChange={e=>setAnalysisTeamA(e.target.value)}>{teamNames.map(t=><option key={t}>{t}</option>)}</select></label>{analysisMode==="compare"&&<><div className="analysis-vs">VS</div><label>TIM B<select value={analysisTeamB} onChange={e=>setAnalysisTeamB(e.target.value)}>{teamNames.filter(t=>t!==analysisTeamA).map(t=><option key={t}>{t}</option>)}</select></label></>}</div></div>
+          {(()=>{const a=teamMetrics(analysisTeamA),b=teamMetrics(analysisTeamB);const readyA=a.roster>=6,readyB=b.roster>=6;const metrics:[string,keyof typeof a,string][]=[["Attack point","attack","Serangan"],["Service ace","ace","Servis ace"],["Block point","block","Block"],["Dig / receive","dig","Dig / receive"],["Assist","assist","Assist"],["Errors","errors","Kesalahan"]];return <><div className="analysis-readiness"><span>ⓘ</span>{analysisMode==="single"?`${analysisTeamA}: ${a.roster}/25 pemain. ${readyA?"Roster memenuhi minimal 6 pemain.":"Tambahkan pemain hingga minimal 6 agar analisis tim lebih representatif."}`:`${analysisTeamA}: ${a.roster}/25 pemain · ${analysisTeamB}: ${b.roster}/25 pemain. Analisis akan lebih representatif jika masing-masing tim memiliki minimal 6 pemain.`}</div><div className={`analysis-results ${analysisMode==="single"?"single-analysis":""}`}>{[analysisTeamA,...(analysisMode==="compare"?[analysisTeamB]:[])].map((team,i)=>{const m=i===0?a:b;return <div className="panel analysis-team-panel" key={team}><div className="analysis-team-heading"><div><span className="eyebrow">{analysisMode==="single"?"TEAM PERFORMANCE":"TEAM "+(i===0?"A":"B")}</span><h2>{team}</h2></div><span className="count">{m.roster} PEMAIN</span></div><div className="analysis-metric-grid">{metrics.map(([label,key,desc])=><div className="analysis-metric" key={key}><small>{label}</small><b>{m[key]}</b><span>{desc}</span></div>)}</div></div>})}</div>{analysisMode==="compare"&&<div className="panel analysis-comparison"><div className="panel-head"><div><h2>Perbandingan Statistik</h2><p>Selisih nilai berdasarkan akumulasi statistik pemain yang terdaftar.</p></div></div>{metrics.map(([label,key])=>{const max=Math.max(a[key],b[key],1);return <div className="compare-row" key={key}><div><span>{label}</span><b>{a[key]} : {b[key]}</b></div><div className="compare-bars"><i style={{width:`${a[key]/max*50}%`}}/><i style={{width:`${b[key]/max*50}%`}}/></div></div>})}<div className="compare-legend"><span>■ {analysisTeamA}</span><span>■ {analysisTeamB}</span></div></div>}</>})()}
+        </div>}
+        {page === "Players" && <div className="players-workspace">
+          <div className="dashboard-data-note"><span>ⓘ</span> Data atlet saat ini merupakan data contoh. Perubahan tersimpan sementara di browser dan belum terhubung ke database permanen.</div>
+          <div className="stats-grid player-kpis"><Stat label="TOTAL ATLET" value={String(players.length).padStart(2,"0")} change="Seluruh profil atlet" icon="♙"/><Stat label="ATLET PUTRA" value={String(players.filter(p=>p.team.includes("Putra")).length).padStart(2,"0")} change="Berdasarkan tim" icon="♂"/><Stat label="ATLET PUTRI" value={String(players.filter(p=>p.team.includes("Putri")).length).padStart(2,"0")} change="Berdasarkan tim" icon="♀"/><Stat label="POSISI BERMAIN" value={String(new Set(players.map(p=>p.pos)).size).padStart(2,"0")} change="Variasi posisi" icon="◎"/></div>
+          <div className="panel"><div className="panel-head"><div><h2>Database Atlet</h2><p>Pilih atlet untuk melihat profil dan statistik individunya</p></div><span className="count">{players.length} ATHLETES</span></div>
+            <div className="filters"><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari nama, nomor punggung, posisi..."/><select value={teamFilter} onChange={e => setTeamFilter(e.target.value)}><option>All Teams</option>{teamNames.map(t=><option key={t}>{t}</option>)}</select></div>
+            <div className="table-wrap"><table><thead><tr><th>NO.</th><th>NAMA ATLET</th><th>TIM</th><th>POSISI</th><th>USIA</th><th>TINGGI</th><th>STATUS</th><th>PROFIL</th></tr></thead><tbody>{filteredPlayers.map(p => <tr key={p.id}><td><b>#{p.no}</b></td><td><b>{p.name}</b></td><td>{p.team}</td><td>{p.pos}</td><td>{p.age} th</td><td>{p.height} cm</td><td><span className="tag">{p.status.toUpperCase()}</span></td><td><button className="text-btn" onClick={()=>setSelectedPlayer(p)}>Lihat detail →</button></td></tr>)}</tbody></table>{filteredPlayers.length===0&&<div className="empty-table">Atlet tidak ditemukan.</div>}</div>
+          </div>
+          {selectedPlayer && <div className="modal-backdrop" onClick={()=>setSelectedPlayer(null)}><div className="player-modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">ATHLETE PROFILE</span><h2>{selectedPlayer.name}</h2><p>#{selectedPlayer.no} · {selectedPlayer.team} · {selectedPlayer.pos}</p></div><button className="modal-close" onClick={()=>setSelectedPlayer(null)}>×</button></div><div className="profile-grid"><div><small>USIA</small><b>{selectedPlayer.age} tahun</b></div><div><small>TINGGI BADAN</small><b>{selectedPlayer.height} cm</b></div><div><small>BERAT BADAN</small><b>{selectedPlayer.weight} kg</b></div><div><small>TANGAN DOMINAN</small><b>{selectedPlayer.dominant=== "Right" ? "Kanan" : "Kiri"}</b></div></div><div className="profile-section-title">STATISTIK INDIVIDU <small>Akumulasi data contoh</small></div><div className="individual-stats"><div><b>{selectedPlayer.matches}</b><small>Pertandingan</small></div><div><b>{selectedPlayer.attack}</b><small>Attack point</small></div><div><b>{selectedPlayer.ace}</b><small>Service ace</small></div><div><b>{selectedPlayer.block}</b><small>Block point</small></div><div><b>{selectedPlayer.dig}</b><small>Dig / receive</small></div><div><b>{selectedPlayer.assist}</b><small>Assist</small></div><div><b>{selectedPlayer.errors}</b><small>Errors</small></div></div><div className="modal-foot"><span>Statistik perlu diperbarui dari hasil pertandingan/scouting.</span><button className="primary-btn" onClick={()=>setSelectedPlayer(null)}>Tutup Profil</button></div></div></div>}
+          {showPlayerForm && <div className="modal-backdrop" onClick={()=>setShowPlayerForm(false)}><form className="player-modal add-player-modal" onSubmit={addPlayer} onClick={e=>e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">NEW ATHLETE</span><h2>Tambah Profil Atlet</h2><p>Masukkan identitas dasar dan statistik individu.</p></div><button type="button" className="modal-close" onClick={()=>setShowPlayerForm(false)}>×</button></div><div className="form-section-label">IDENTITAS ATLET</div><div className="player-form-grid"><label>Nama atlet<input name="name" required placeholder="Nama lengkap"/></label><label>Nomor punggung<input name="no" type="number" min="0" required/></label><label>Tim<select name="team">{teamNames.map(t=><option key={t}>{t}</option>)}</select></label><label>Posisi bermain<select name="pos"><option value="S">S — Setter</option><option value="OH">OH — Outside Hitter</option><option value="OP">OP — Opposite</option><option value="MD">MD — Middle Blocker</option><option value="L">L — Libero</option></select></label><label>Usia<input name="age" type="number" min="1" defaultValue="16"/></label><label>Tinggi badan (cm)<input name="height" type="number" min="1" defaultValue="170"/></label><label>Berat badan (kg)<input name="weight" type="number" min="1" defaultValue="60"/></label><label>Tangan dominan<select name="dominant"><option value="Right">Kanan</option><option value="Left">Kiri</option></select></label><label>Status<select name="status"><option>Active</option><option>Injured</option><option>Inactive</option></select></label></div><div className="form-section-label">STATISTIK INDIVIDU</div><div className="player-form-grid stats-form-grid">{[["matches","Pertandingan"],["attack","Attack point"],["ace","Service ace"],["block","Block point"],["dig","Dig / receive"],["assist","Assist"],["errors","Errors"]].map(([name,label])=><label key={name}>{label}<input name={name} type="number" min="0" defaultValue="0"/></label>)}</div><div className="modal-foot"><span>Data disimpan sementara pada aplikasi.</span><button type="submit" className="primary-btn">Simpan Atlet</button></div></form></div>}
+        </div>}
+        {page === "Live Scouting" && <div className="scouting-workspace">
+          <div className="panel scout-score-panel compact-score-panel">
+            <div className="scout-topline"><div><div className="eyebrow">LIVE MATCH CONTROL</div><h2>Live Scouting Board</h2><p className="scout-helper">Pilih tim dan susunan pemain dari data yang sudah disimpan pada menu Teams.</p></div><span className="live-pill"><i/> LIVE SESSION</span></div>
+            <div className="scoreboard compact-scoreboard">
+              <div className="score-team home-score"><select aria-label="Pilih tim Home" value={homeName} onChange={e=>{setHomeName(e.target.value);setHomeLineup(["","","","","",""]);setHomeLineupNumbers(["","","","","","","",""]);setHomeLibero("");setHomeReserve("");}}><option value="">Pilih Tim Home</option>{teamNames.map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{homeScore}</strong><small className="auto-score-hint">Skor otomatis</small></div>
+              <div className="score-middle"><span>SET</span><b>{setNumber}</b><small>VS</small><small className="serve-indicator">SERVIS: {servingSide}</small></div>
+              <div className="score-team away-score"><select aria-label="Pilih tim Away" value={awayName} onChange={e=>{setAwayName(e.target.value);setAwayLineup(["","","","","",""]);setAwayLineupNumbers(["","","","","","","",""]);setAwayLibero("");setAwayReserve("");}}><option value="">Pilih Tim Away</option>{teamNames.filter(t=>t!==homeName).map(t=><option key={t} value={t}>{t}</option>)}</select><strong>{awayScore}</strong><small className="auto-score-hint">Skor otomatis</small></div>
+            </div>
+            <div className="scout-toolbar"><label>SET <select value={setNumber} onChange={e=>setSetNumber(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button className="outline-btn" onClick={()=>{setLastScore(null);setHomeScore(0);setAwayScore(0);setScoreHistory([]);setScoutLog([]);setScoutEvents([]);setServingSide("Home");}}>↺ Reset Score</button><button className="outline-btn" disabled={!scoreHistory.length} onClick={()=>{undoScore();setScoutLog(l=>["Undo poin otomatis terakhir",...l]);}}>↶ Undo Point</button><button className="outline-btn" onClick={()=>{setHomeScore(awayScore);setAwayScore(homeScore);setScoutLog(l=>["Pergantian sisi lapangan",...l]);}}>⇄ Switch Sides</button></div>
+          </div>
+          <div className="panel court-panel"><div className="panel-head"><div><h2>Susunan Pemain & Visualisasi Lapangan</h2><p>Klik setiap kotak pemain pada lapangan untuk memasukkan nomor punggung dan posisi secara manual.</p></div><span className="count">6 PEMAIN + LIBERO + CADANGAN</span></div>
+            <div className="court-layout manual-court-layout">
+              <button type="button" className="court-libero-box home-libero-card" onClick={()=>{setEditingCourtSlot({side:"Home",index:-1});setCourtNumberDraft(homeLibero.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft("L");}}>
+                <small>HOME · LIBERO</small><b>{homeLibero ? homeLibero.split("·")[0].trim() : "+"}</b><span>{homeLibero ? "LIBERO" : "Tambah Libero"}</span>
+              </button>
+              <div className="volleyball-court">
+                <div className="court-half home-half"><div className="court-team-label">{homeName||"HOME"}</div><div className="player-grid">{[3,2,1,4,5,0].map(i=>{const v=homeLineup[i];return <button type="button" className="player-box lineup-player manual-player-box" key={i} onClick={()=>{if(v){setScoutSide("Home");setScoutPlayer(v);}setEditingCourtSlot({side:"Home",index:i});setCourtNumberDraft(v.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft(v.split("·").pop()?.trim()||"OH");}}><small>{i<3?"DEPAN":"BELAKANG"} · ROTASI {i+1}</small><b>{v?`#${v.replace(/^#/ ,"").split("·")[0].trim()}`:"＋"}</b><span>{v?v.split("·").pop()?.trim():"Nomor · Posisi"}</span></button>})}</div></div>
+                <div className="court-net"><span>NET</span></div>
+                <div className="court-half away-half"><div className="court-team-label">{awayName||"AWAY"}</div><div className="player-grid">{[1,2,3,0,5,4].map(i=>{const v=awayLineup[i];return <button type="button" className="player-box away-player lineup-player manual-player-box" key={i} onClick={()=>{if(v){setScoutSide("Away");setScoutPlayer(v);}setEditingCourtSlot({side:"Away",index:i});setCourtNumberDraft(v.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft(v.split("·").pop()?.trim()||"OH");}}><small>{i<3?"DEPAN":"BELAKANG"} · ROTASI {i+1}</small><b>{v?`#${v.replace(/^#/ ,"").split("·")[0].trim()}`:"＋"}</b><span>{v?v.split("·").pop()?.trim():"Nomor · Posisi"}</span></button>})}</div></div>
+              </div>
+              <button type="button" className="court-libero-box away-libero-card" onClick={()=>{setEditingCourtSlot({side:"Away",index:-1});setCourtNumberDraft(awayLibero.match(/^#(\d+)/)?.[1]||"");setCourtPositionDraft("L");}}>
+                <small>AWAY · LIBERO</small><b>{awayLibero ? awayLibero.split("·")[0].trim() : "+"}</b><span>{awayLibero ? "LIBERO" : "Tambah Libero"}</span>
+              </button>
+            </div><div className="court-legend"><span><i className="legend-home"/> Home</span><span><i className="legend-away"/> Away</span><span>Klik kotak pemain untuk mengisi nomor punggung dan posisi.</span></div>
+            {editingCourtSlot && <div className="modal-backdrop court-player-backdrop" onClick={()=>setEditingCourtSlot(null)}><form className="player-modal court-player-modal" onSubmit={e=>{e.preventDefault();const number=Number(courtNumberDraft);if(!courtNumberDraft.trim()||!Number.isInteger(number)||number<0||number>99){setNotice("Nomor punggung harus berupa angka 0–99.");return;}const label=`#${number} · ${courtPositionDraft}`;if(editingCourtSlot.index===-1){const currentLibero=editingCourtSlot.side==="Home"?homeLibero:awayLibero;if(currentLibero&&currentLibero!==label){setNotice(`Slot libero ${editingCourtSlot.side} akan diperbarui.`);}if(editingCourtSlot.side==="Home")setHomeLibero(label);else setAwayLibero(label);}else{const setter=editingCourtSlot.side==="Home"?setHomeLineup:setAwayLineup;const current=editingCourtSlot.side==="Home"?homeLineup:awayLineup;if(current.some((value,index)=>index!==editingCourtSlot!.index&&value.startsWith(`#${number} ·`))){setNotice(`Nomor punggung ${number} sudah digunakan pada sisi ${editingCourtSlot.side}.`);return;}setter(old=>old.map((value,index)=>index===editingCourtSlot!.index?label:value));}setScoutSide(editingCourtSlot.side);setScoutPlayer(label);setEditingCourtSlot(null);setNotice(`Pemain ${label} dimasukkan ke susunan ${editingCourtSlot.side} dan dipilih untuk pencatatan aksi.`);}} onClick={e=>e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">INPUT PEMAIN LAPANGAN</span><h2>{editingCourtSlot.side} · {editingCourtSlot.index===-1?"Libero":`Rotasi ${editingCourtSlot.index+1}`}</h2><p>Masukkan identitas pemain secara manual.</p></div><button type="button" className="modal-close" onClick={()=>setEditingCourtSlot(null)}>×</button></div><div className="player-form-grid"><label>Nomor punggung<input autoFocus type="number" min="0" max="99" required value={courtNumberDraft} onChange={e=>setCourtNumberDraft(e.target.value)} placeholder="Contoh: 12" /></label><label>Posisi bermain<select value={courtPositionDraft} onChange={e=>setCourtPositionDraft(e.target.value)}><option value="S">S — Setter</option><option value="OH">OH — Outside Hitter</option><option value="OP">OP — Opposite</option><option value="MD">MD — Middle Blocker</option><option value="L">L — Libero</option></select></label></div><div className="modal-foot"><span>Data pemain dimasukkan langsung ke kotak lapangan.</span><button type="submit" className="primary-btn">Simpan ke Lapangan</button></div></form></div>}
+
+
+          </div>
+          <div className="scout-bottom-grid">
+            <div className="panel action-panel"><div className="panel-head"><div><h2>Pencatatan Teknik</h2><p>Pilih tim, pemain, teknik, dan hasil sentuhan.</p></div></div>
+              <div className="scout-entry-grid">
+                <label>Tim<select value={scoutSide} onChange={e=>{setScoutSide(e.target.value as "Home"|"Away");setScoutPlayer("");}}><option>Home</option><option>Away</option></select></label>
+                <label>Pemain<select value={scoutPlayer} onChange={e=>setScoutPlayer(e.target.value)}><option value="">Pilih pemain</option>{(scoutSide==="Home"?homeLineup:awayLineup).filter(Boolean).map((v,i)=><option key={`court-${i}`} value={v}>{v} · Lapangan</option>)}{(scoutSide==="Home"?homeLibero:awayLibero)&&<option value={scoutSide==="Home"?homeLibero:awayLibero}>{scoutSide==="Home"?homeLibero:awayLibero} · Libero</option>}{(scoutSide==="Home"?homeReserve:awayReserve)&&<option value={scoutSide==="Home"?homeReserve:awayReserve}>{scoutSide==="Home"?homeReserve:awayReserve} · Cadangan</option>}</select></label>
+                <label>Teknik<select value={scoutAction} onChange={e=>{setScoutAction(e.target.value);const opts:Record<string,string[]>={Servis:["Ace","Berhasil","Error"],Receive:["Perfect","Positive","Negative","Error"],Set:["Good","Error"],Attack:["Kill","Berhasil","Blocked","Error"],Block:["Point","Touch","Error"],Dig:["Berhasil","Gagal"],Defense:["Berhasil","Gagal"],"Unforced Error":["Error"]};setScoutResult(opts[e.target.value]?.[0]||"Berhasil");}}>{["Servis","Receive","Set","Attack","Block","Dig","Defense","Unforced Error"].map(a=><option key={a}>{a}</option>)}</select></label>
+                <label>Hasil<select value={scoutResult} onChange={e=>setScoutResult(e.target.value)}>{({Servis:["Ace","Berhasil","Error"],Receive:["Perfect","Positive","Negative","Error"],Set:["Good","Error"],Attack:["Kill","Berhasil","Blocked","Error"],Block:["Point","Touch","Error"],Dig:["Berhasil","Gagal"],Defense:["Berhasil","Gagal"],"Unforced Error":["Error"]} as Record<string,string[]>)[scoutAction].map(v=><option key={v}>{v}</option>)}</select></label>
+              </div><div className="serve-control"><span>PEMAIN SERVIS SAAT INI</span><b>{servingSide === "Home" ? homeName || "Tim Home" : awayName || "Tim Away"}</b><small>Rotasi otomatis diterapkan saat tim penerima memenangkan rally.</small><button type="button" className="outline-btn" onClick={()=>setServingSide(v=>v==="Home"?"Away":"Home")}>⇄ Ubah Pemegang Servis</button></div><button className="primary-btn scout-record-btn" disabled={!scoutPlayer} onClick={recordTechnique}>＋ Catat Teknik & Perbarui Skor Otomatis</button>
+              <div className="scout-event-summary"><b>Rekap Event Tercatat</b><div>{["Servis","Receive","Attack","Block","Dig","Unforced Error"].map(action=><span key={action}>{action}<strong>{scoutEvents.filter(e=>e.action===action).length}</strong></span>)}</div></div>
+              <div className="substitution-box"><h3>⇄ Pergantian Pemain</h3><div className="substitution-controls"><select value={subSide} onChange={e=>{setSubSide(e.target.value as "Home"|"Away");setSubOut("");setSubIn("");}}><option>Home</option><option>Away</option></select><select value={subOut} onChange={e=>setSubOut(e.target.value)}><option value="">Pemain keluar</option>{(subSide==="Home"?homeLineup:awayLineup).filter(Boolean).map((v,i)=><option key={i}>{v}</option>)}</select><select value={subIn} onChange={e=>setSubIn(e.target.value)}><option value="">Pemain masuk</option>{scoutingRoster(subSide).filter(p=>!(subSide==="Home"?homeLineup:awayLineup).includes(playerLabel(p))).map(p=><option key={p.id} value={playerLabel(p)}>{playerLabel(p)}</option>)}</select><button className="outline-btn" disabled={!subOut||!subIn} onClick={()=>{const setter=subSide==="Home"?setHomeLineup:setAwayLineup;setter(a=>a.map(v=>v===subOut?subIn:v));setScoutLog(l=>[`Pergantian ${subSide}: ${subOut} keluar, ${subIn} masuk`,...l]);setSubOut("");setSubIn("");}}>Terapkan</button></div><small>Pemain pengganti diambil dari daftar tim yang dipilih pada papan skor.</small></div>
+            </div>
+            <div className="panel log-panel"><div className="panel-head"><div><h2>Riwayat Rally & Event</h2><p>Catatan terbaru pertandingan.</p></div><div style={{display:"flex",gap:10}}><button className="text-btn" disabled={!scoutLog.length} onClick={()=>setScoutLog(l=>l.slice(1))}>Undo Event</button><button className="text-btn" onClick={()=>setScoutLog([])}>Clear log</button></div></div>{scoutLog.length===0?<p className="log-empty">Belum ada kejadian tercatat.</p>:<div className="log-list">{scoutLog.map((item,i)=><div className="log-item" key={`${item}-${i}`}><span>{String(scoutLog.length-i).padStart(2,"0")}</span>{item}</div>)}</div>}<div className="match-notes"><label>Catatan Pertandingan</label><textarea value={matchNotes} onChange={e=>setMatchNotes(e.target.value)} placeholder="Tulis catatan situasi pertandingan, strategi, atau evaluasi rally..." /></div></div>
+          </div>
+        </div>}
+        {comingSoon && <div className="panel empty-state"><div className="empty-icon">{nav.find(n => n.label === page)?.icon}</div><h2>{page} Workspace</h2><p>Modul ini sudah disiapkan di navigasi VOLLEYDATA. Fungsinya akan ditambahkan bertahap pada versi berikutnya.</p><button className="outline-btn" onClick={() => setPage("Dashboard")}>Back to Dashboard</button></div>}
+        <footer>VOLLEYDATA <span>·</span> Volleyball Performance & Analysis System <span className="footer-right">BUILD 0.1.0</span></footer>
+      </section>
+    </main>
+  </div>;
+}
+
+function Stat({label, value, change, icon}: {label:string; value:string; change:string; icon:string}) {
+  return <div className="stat-card"><div className="stat-top"><span>{label}</span><i>{icon}</i></div><div className="stat-value">{value}</div><div className="stat-change">{change}</div></div>;
+}
+
+const css = `
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+:root{font-family:'DM Sans',sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0;min-width:320px}.app{min-height:100vh;display:flex}.sidebar{width:250px;background:#101a2c;color:#c2ccdc;display:flex;flex-direction:column;padding:27px 17px 20px;position:fixed;inset:0 auto 0 0}.brand{display:flex;align-items:center;gap:11px;padding:0 9px 39px}.brand-mark{width:38px;height:38px;border-radius:11px;background:#2768e8;color:white;display:grid;place-items:center;font:800 22px Manrope;box-shadow:0 5px 16px #1e5bcb55}.brand b{font:800 17px Manrope;letter-spacing:.6px;color:#fff}.brand b span{color:#6da1ff}.brand small{display:block;font-size:8px;letter-spacing:1.2px;color:#7f91ad;margin-top:3px}.side-label,.eyebrow{font-size:9px;font-weight:700;letter-spacing:1.5px;color:#8494ad}.side-label{padding:0 12px 12px}.sidebar nav{display:grid;gap:5px}.nav-item{height:43px;border:0;background:transparent;color:#aab7ca;text-align:left;border-radius:8px;padding:0 12px;display:flex;align-items:center;gap:12px;font:500 12px 'DM Sans';cursor:pointer}.nav-item:hover{background:#1b2a43;color:white}.nav-item.active{background:#245ed0;color:white;box-shadow:0 5px 14px #0a122455}.nav-icon{font-size:17px;width:19px;text-align:center}.live-dot{width:6px;height:6px;border-radius:50%;background:#36d69a;margin-left:auto}.sidebar-bottom{margin-top:auto;padding:14px 10px 0;border-top:1px solid #26344a}.status{font-size:9px;letter-spacing:1px;color:#91a3bc;margin-bottom:9px}.status span{display:inline-block;width:6px;height:6px;background:#34d399;border-radius:50%;margin-right:7px}.sidebar-bottom small{font-size:8px;letter-spacing:.8px;color:#657791}.main{margin-left:250px;width:calc(100% - 250px)}.topbar{height:66px;background:#fff;border-bottom:1px solid #e9edf4;display:flex;align-items:center;justify-content:space-between;padding:0 38px}.crumb{font-size:11px;color:#8995a8;letter-spacing:.5px}.crumb span{padding:0 10px;color:#c5ccd7}.crumb b{color:#344056;font-weight:600}.top-right{display:flex;align-items:center;gap:18px}.date{font-size:9px;color:#8a96a8;letter-spacing:1px}.avatar{width:31px;height:31px;border-radius:50%;background:#eaf1ff;color:#2768df;display:grid;place-items:center;font-size:10px;font-weight:700}.content{max-width:1450px;margin:auto;padding:36px 39px 22px}.heading-row{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:26px}.eyebrow{color:#477be0;margin-bottom:8px}h1,h2,p{margin-top:0}h1{font:800 27px Manrope;margin-bottom:6px;letter-spacing:-.8px;color:#17243a}.subheading{font-size:12px;color:#8792a4;margin:0}.heading-actions{display:flex;gap:9px}.primary-btn,.outline-btn{border-radius:7px;padding:10px 14px;font:600 11px 'DM Sans';cursor:pointer}.primary-btn{border:1px solid #2865dc;background:#2865dc;color:#fff;box-shadow:0 4px 10px #2865dc25}.primary-btn:hover{background:#1d55c2}.outline-btn{border:1px solid #dce3ed;background:#fff;color:#536176}.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-bottom:18px}.stat-card,.panel{background:white;border:1px solid #e9edf3;border-radius:10px;box-shadow:0 2px 8px #172b4d05}.stat-card{padding:18px 19px}.stat-top{display:flex;justify-content:space-between;align-items:center;color:#8792a3;font-size:9px;font-weight:700;letter-spacing:.8px}.stat-top i{font-style:normal;width:30px;height:30px;background:#edf3ff;color:#3974e5;border-radius:8px;display:grid;place-items:center;font-size:16px}.stat-value{font:800 27px Manrope;color:#1a2940;margin:11px 0 2px}.stat-change{font-size:10px;color:#8c98aa}.section-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;margin-bottom:17px}.panel{padding:20px}.panel-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:17px}.panel-head h2{font:700 14px Manrope;color:#1d2a40;margin:0 0 4px}.panel-head p{font-size:10px;color:#929cad;margin:0}.text-btn{border:0;background:none;color:#3973df;font:600 10px 'DM Sans';cursor:pointer}.team-row{display:flex;align-items:center;padding:13px 0;border-top:1px solid #f0f2f6;gap:12px}.team-badge{width:37px;height:37px;border-radius:9px;display:grid;place-items:center;font-weight:700;font-size:11px}.blue{background:#eaf1ff;color:#3470dc}.purple{background:#f1edff;color:#8162d6}.team-info{flex:1}.team-info b{display:block;font-size:11px;color:#27344a}.team-info small{display:block;color:#9aa4b3;font-size:9px;margin-top:3px}.team-row strong{font:700 14px Manrope;color:#29364b;text-align:right}.team-row strong small{display:block;font:600 7px 'DM Sans';color:#9aa4b3;letter-spacing:.7px}.tag{font-size:8px;font-weight:700;letter-spacing:.5px;color:#16966a;background:#e8f8f1;padding:5px 7px;border-radius:4px}.quick-panel{padding-bottom:10px}.quick-link{width:100%;display:flex;align-items:center;gap:11px;padding:10px 0;border:0;border-top:1px solid #f0f2f6;background:white;text-align:left;cursor:pointer}.quick-icon{width:32px;height:32px;background:#eff4ff;color:#3973df;border-radius:8px;display:grid;place-items:center;font-size:16px}.quick-link span:nth-child(2){flex:1}.quick-link b{display:block;font-size:10px;color:#344056}.quick-link small{display:block;font-size:9px;color:#98a2b1;margin-top:3px}.quick-link i{font-style:normal;color:#8b9ab0}.activity{margin-bottom:15px}.muted,.count{font-size:8px;color:#9aa5b5;letter-spacing:.9px;font-weight:700}.activity-row{display:flex;align-items:center;gap:11px;padding:11px 0;border-top:1px solid #f0f2f6}.activity-icon{width:30px;height:30px;display:grid;place-items:center;background:#f0f4fb;border-radius:8px;color:#5478b9}.activity-row div{flex:1}.activity-row b{display:block;font-size:10px;color:#344056}.activity-row small{display:block;font-size:9px;color:#98a2b1;margin-top:3px}.activity-row time{font-size:9px;color:#a2abba}.notice{background:#edf5ff;border:1px solid #d8e7ff;color:#3567b7;padding:10px 13px;border-radius:7px;font-size:11px;margin:-10px 0 17px;cursor:pointer}.notice b{float:right}.filters{display:flex;gap:9px;margin:5px 0 15px}.filters input,.filters select{height:35px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;font:11px 'DM Sans';color:#536176;background:white}.filters input{width:260px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th{font-size:8px;letter-spacing:.8px;color:#98a3b2;background:#f8f9fc;padding:12px}td{font-size:10px;color:#647187;padding:13px 12px;border-bottom:1px solid #f0f2f6}td b{color:#29364b}.scout-placeholder,.empty-state{text-align:center;padding:65px 20px}.scout-symbol,.empty-icon{font-size:34px;color:#3973df;margin-bottom:13px}.scout-placeholder h2,.empty-state h2{font:800 19px Manrope;margin:7px 0}.scout-placeholder p,.empty-state p{font-size:11px;color:#8995a6;margin:0 auto 20px;max-width:440px;line-height:1.7}.empty-state{margin-top:5px}footer{font-size:9px;color:#9aa4b3;padding:15px 2px;border-top:1px solid #e8edf3;margin-top:24px}footer span{padding:0 4px}.footer-right{float:right;letter-spacing:1px;font-size:8px}@media(max-width:1000px){.sidebar{width:210px}.main{margin-left:210px;width:calc(100% - 210px)}.stats-grid{grid-template-columns:repeat(2,1fr)}.section-grid{grid-template-columns:1fr}.content{padding:28px 22px}}
+.scouting-workspace{display:grid;gap:16px}.scout-score-panel{padding:20px 22px}.scout-topline{display:flex;justify-content:space-between;align-items:center}.scout-topline h2{font:800 17px Manrope;margin:0;color:#1d2a40}.live-pill{font-size:8px;letter-spacing:1px;color:#15966a;background:#e8f8f1;border-radius:20px;padding:7px 10px;font-weight:700}.live-pill i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#20bd83;margin-right:6px}.scoreboard{display:grid;grid-template-columns:1fr 70px 1fr;align-items:center;gap:18px;margin:18px 0}.score-team{display:grid;justify-items:center;gap:7px;padding:13px;border-radius:10px;background:#f2f6ff}.away-score{background:#f6f2ff}.score-team input{width:100%;max-width:240px;text-align:center;border:0;background:transparent;color:#2c4775;font:700 11px Manrope;outline:none}.score-team strong{font:800 48px Manrope;color:#1e3e78}.away-score strong{color:#684ca5}.score-add{border:0;border-radius:6px;background:#2865dc;color:white;padding:8px 13px;font:700 9px 'DM Sans';cursor:pointer}.away-add{background:#7656c6}.score-middle{text-align:center;color:#8995a6}.score-middle span,.score-middle small{display:block;font-size:8px;letter-spacing:1px}.score-middle b{font:800 22px Manrope;color:#344056;display:block}.score-middle small{margin-top:5px}.scout-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #eef1f5;padding-top:13px}.scout-toolbar label{font-size:9px;color:#8995a6;font-weight:700;display:flex;align-items:center;gap:7px}.scout-toolbar select,.action-controls select{height:34px;border:1px solid #e1e6ef;border-radius:6px;padding:0 10px;background:white;color:#536176;font:10px 'DM Sans'}.scout-toolbar .outline-btn{padding:8px 11px}.court-panel{overflow:hidden}.court-layout{display:grid;grid-template-columns:110px minmax(0,1fr) 110px;gap:12px;align-items:center}.libero-column{display:grid;gap:8px;align-content:center}.libero-caption{text-align:center;font-size:8px;font-weight:700;letter-spacing:.8px;color:#8995a6}.libero-box{min-height:74px;border:1px dashed #3973df;background:#edf4ff;border-radius:8px;color:#2d63bd;font:700 9px 'DM Sans';display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;cursor:pointer;overflow-wrap:anywhere}.libero-box span{font-size:19px}.away-libero{border-color:#8065cb;background:#f3efff;color:#7255b7}.volleyball-court{min-height:270px;display:grid;grid-template-columns:1fr 12px 1fr;border:3px solid #d79a58;border-radius:4px;background:#f6d9b3;position:relative;overflow:hidden}.court-half{padding:12px 10px;display:flex;flex-direction:column;gap:10px;background:repeating-linear-gradient(0deg,transparent,transparent 49%,#fff5 50%,transparent 51%)}.away-half{background-color:#f2d1ad}.court-team-label{text-align:center;font-size:8px;font-weight:800;letter-spacing:.7px;color:#77502e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.player-grid{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(75px,1fr));gap:8px}.player-box{border:1px solid #7fa4e8;border-radius:7px;background:#eaf2ff;color:#2859a6;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:5px;cursor:pointer;min-width:0;padding:5px}.player-box b{font:800 16px Manrope;max-width:100%;overflow:hidden;text-overflow:ellipsis}.player-box small{font-size:7px;letter-spacing:.4px}.player-box span{font-size:7px;opacity:.65}.away-player{border-color:#aa94dc;background:#f1edff;color:#694ca9}.court-net{background:repeating-linear-gradient(0deg,#39465a 0,#39465a 3px,#e9edf2 3px,#e9edf2 6px);display:grid;place-items:center;z-index:1}.court-net span{writing-mode:vertical-rl;transform:rotate(180deg);font-size:7px;font-weight:800;letter-spacing:1px;background:#fff;padding:4px 2px;color:#39465a}.court-legend{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:14px;font-size:8px;color:#8995a6}.court-legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}.legend-home{background:#3973df}.legend-away{background:#8065cb}.scout-bottom-grid{display:grid;grid-template-columns:.8fr 1.2fr;gap:16px}.action-controls{display:flex;gap:8px;flex-wrap:wrap}.action-controls select{flex:1;min-width:130px}.log-empty{font-size:10px;color:#9aa4b3}.log-list{max-height:190px;overflow:auto}.log-item{display:flex;gap:12px;padding:8px 0;border-top:1px solid #f0f2f6;font-size:9px;color:#56647a}.log-item span{color:#9aa5b5;font-weight:700}
+@media(max-width:650px){.court-layout{grid-template-columns:1fr 1fr;}.volleyball-court{grid-column:1 / -1;grid-row:1;}.libero-column{grid-row:2}.scout-bottom-grid{grid-template-columns:1fr}.scoreboard{gap:6px;grid-template-columns:1fr 45px 1fr}.score-team strong{font-size:36px}.court-panel{padding:12px}.player-grid{gap:4px}.player-box b{font-size:12px}.sidebar{width:60px;padding:18px 8px}.brand{padding:0 3px 30px}.brand>div:last-child,.side-label,.nav-item:not(.active){font-size:0}.brand-mark{width:38px;flex:none}.nav-item{font-size:0;padding:0;justify-content:center}.nav-icon{font-size:17px}.nav-item.active{font-size:0}.sidebar-bottom{display:none}.main{margin-left:60px;width:calc(100% - 60px)}.topbar{padding:0 15px}.date{display:none}.content{padding:25px 14px}.heading-row{align-items:flex-start;gap:15px;flex-direction:column}.stats-grid{gap:9px}.stat-card{padding:13px}.stat-value{font-size:23px}.filters{flex-direction:column}.filters input{width:100%}}
+`;
+
+const style = document.createElement("style");
+style.textContent = css + "\n.dashboard-workspace{display:grid;gap:16px}.dashboard-data-note{display:flex;align-items:center;gap:8px;padding:10px 13px;background:#f1f6ff;border:1px solid #dce8fb;border-radius:7px;color:#627895;font-size:10px}.dashboard-data-note span{font-size:14px;color:#3973df}.dashboard-kpis{margin-bottom:0}.dashboard-main-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.schedule-badge,.chart-period{font-size:8px;letter-spacing:.8px;font-weight:800;color:#16865f;background:#eaf8f1;padding:6px 8px;border-radius:5px}.next-match-date{display:flex;align-items:center;gap:12px;padding:12px 0 15px;border-bottom:1px solid #f0f2f6}.next-match-date>b{font:800 29px Manrope;color:#2d66cf}.next-match-date span strong,.next-match-date span small{display:block}.next-match-date span strong{font-size:11px;color:#344056}.next-match-date span small{font-size:9px;color:#9aa4b3;margin-top:3px}.match-versus{display:flex;justify-content:space-around;align-items:center;padding:18px 5px 14px}.match-side{display:grid;justify-items:center;gap:5px;min-width:95px}.match-emblem{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font:800 12px Manrope}.home-emblem{background:#eaf1ff;color:#3973df}.away-emblem{background:#f1edff;color:#8065cb}.match-side>b{font-size:10px;color:#344056}.match-side>small{font-size:7px;letter-spacing:1px;color:#9aa4b3}.versus-mark{font:800 10px Manrope;color:#a0a9b7}.match-meta{display:flex;gap:16px;flex-wrap:wrap;border-top:1px solid #f0f2f6;padding:11px 0;color:#8995a6;font-size:9px}.dashboard-action{display:flex;justify-content:space-between;align-items:center;width:100%;padding:11px 0 0;border:0;border-top:1px solid #f0f2f6;background:none;color:#3973df;font:600 9px 'DM Sans';cursor:pointer;text-align:left}.dashboard-action b{font-size:14px}.result-item{display:flex;align-items:center;gap:11px;padding:12px 0;border-top:1px solid #f0f2f6}.result-date{width:43px;flex:none;text-align:center;color:#52647e;font-size:8px;font-weight:800}.result-date small{display:block;color:#a0aaba;font-size:7px;margin-top:3px}.result-detail{flex:1;min-width:0}.result-detail>b{display:block;font-size:9px;color:#344056;white-space:nowrap}.result-detail>b span{color:#a0aaba;font-weight:500;padding:0 3px}.result-detail>small{display:block;font-size:8px;color:#9aa4b3;margin-top:4px}.result-score{text-align:right;min-width:48px}.result-score>b{font:800 14px Manrope;color:#344056}.result-score>small{display:block;font-size:7px;font-weight:800;letter-spacing:.5px;margin-top:3px}.win-label{color:#15966a}.loss-label{color:#d17b45}.dashboard-lower-grid{grid-template-columns:1.25fr .75fr}.chart-period{color:#7f8ca0;background:#f2f5f9}.performance-chart{display:grid;grid-template-columns:34px 1fr;gap:7px;height:190px;margin-top:8px}.chart-y-labels{display:flex;flex-direction:column;justify-content:space-between;text-align:right;padding-bottom:23px;color:#a0aaba;font-size:8px}.chart-plot{position:relative;min-width:0}.chart-gridlines{position:absolute;inset:0 0 23px;display:flex;flex-direction:column;justify-content:space-between}.chart-gridlines i{display:block;border-top:1px dashed #e8edf4}.chart-plot svg{position:absolute;inset:0 0 23px;width:100%;height:calc(100% - 23px);overflow:visible}.chart-x-labels{position:absolute;bottom:0;left:0;right:0;display:flex;justify-content:space-between;color:#9aa4b3;font-size:7px}.chart-insight{display:flex;align-items:center;gap:7px;margin-top:10px;padding:9px;background:#f5f8fd;border-radius:6px;color:#8491a4;font-size:8px;line-height:1.5}.insight-dot{width:7px;height:7px;border-radius:50%;background:#3973df;flex:none}.summary-stat{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid #f0f2f6}.summary-stat>div{display:flex;align-items:center;gap:9px}.summary-icon{width:29px;height:29px;display:grid;place-items:center;border-radius:8px;font-size:13px;font-weight:800}.attack-icon{background:#eaf1ff;color:#3973df}.serve-icon{background:#eaf8f1;color:#16966a}.block-icon{background:#f1edff;color:#8065cb}.error-icon{background:#fff2e9;color:#d17b45}.summary-stat>div span:last-child b,.summary-stat>div span:last-child small{display:block}.summary-stat>div span:last-child b{font-size:9px;color:#344056}.summary-stat>div span:last-child small{font-size:8px;color:#9aa4b3;margin-top:3px}.summary-stat>strong{font:800 15px Manrope;color:#344056}.match-summary-panel .dashboard-action{margin-top:7px}.dashboard-quick-links{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.dashboard-quick-links button{display:flex;align-items:center;gap:8px;padding:11px;border:1px solid #edf0f5;border-radius:7px;background:#fff;color:#344056;text-align:left;cursor:pointer}.dashboard-quick-links button>span{color:#3973df;font-size:15px}.dashboard-quick-links button>b{flex:1;font-size:9px}.dashboard-quick-links button>i{font-style:normal;color:#9aa4b3;font-size:12px}@media(max-width:850px){.dashboard-main-grid,.dashboard-lower-grid{grid-template-columns:1fr}.dashboard-quick-links{grid-template-columns:repeat(2,1fr)}}@media(max-width:520px){.dashboard-quick-links{grid-template-columns:1fr}.result-detail>b{white-space:normal}.match-meta{gap:9px}}\n";
+style.textContent += `
+.players-workspace{display:grid;gap:16px}.player-kpis{margin:0}.filters{display:flex;gap:10px;margin-bottom:15px}.filters input{flex:1;min-width:180px;height:36px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;font:10px 'DM Sans';outline:none}.filters select{height:36px;border:1px solid #e1e6ef;border-radius:6px;padding:0 11px;background:white;color:#536176;font:10px 'DM Sans'}.table-wrap{overflow-x:auto}.table-wrap table{width:100%;border-collapse:collapse;white-space:nowrap}.table-wrap th{text-align:left;padding:11px 10px;background:#f7f9fc;color:#8995a6;font-size:8px;letter-spacing:.7px}.table-wrap td{padding:13px 10px;border-bottom:1px solid #f0f2f6;color:#5b687d;font-size:10px}.table-wrap td b{color:#29364b}.empty-table{padding:25px;text-align:center;color:#929cad;font-size:11px}.modal-backdrop{position:fixed;inset:0;background:#101a2c88;z-index:20;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto}.player-modal{width:min(680px,100%);max-height:90vh;overflow:auto;background:white;border-radius:13px;padding:23px;box-shadow:0 20px 70px #101a2c55}.modal-head{display:flex;justify-content:space-between;gap:15px;align-items:flex-start;margin-bottom:20px}.modal-head h2{font:800 20px Manrope;color:#1d2a40;margin:0 0 5px}.modal-head p{font-size:10px;color:#8995a6;margin:0}.modal-close{border:0;background:#f1f4f8;color:#65738a;border-radius:7px;width:30px;height:30px;font-size:20px;cursor:pointer}.profile-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.profile-grid>div{background:#f6f8fc;border:1px solid #edf0f5;border-radius:7px;padding:12px}.profile-grid small,.profile-grid b{display:block}.profile-grid small{font-size:8px;color:#929cad;letter-spacing:.5px;margin-bottom:6px}.profile-grid b{font-size:11px;color:#344056}.profile-section-title,.form-section-label{font-size:9px;font-weight:800;letter-spacing:1px;color:#52647e;margin:22px 0 11px}.profile-section-title small{font-weight:400;letter-spacing:0;color:#9aa4b3;margin-left:7px}.individual-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.individual-stats>div{border:1px solid #edf0f5;border-radius:8px;padding:13px;text-align:center}.individual-stats b,.individual-stats small{display:block}.individual-stats b{font:800 20px Manrope;color:#2865dc}.individual-stats small{font-size:8px;color:#8995a6;margin-top:4px}.modal-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #edf0f5;padding-top:15px;margin-top:20px}.modal-foot span{font-size:9px;color:#929cad}.add-player-modal{width:min(760px,100%)}.player-form-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.player-form-grid label{display:grid;gap:6px;font-size:9px;font-weight:700;color:#66748a}.player-form-grid input,.player-form-grid select{width:100%;height:36px;border:1px solid #dfe5ee;border-radius:6px;padding:0 9px;background:white;color:#344056;font:10px 'DM Sans';outline:none}.stats-form-grid{grid-template-columns:repeat(4,1fr)}.form-section-label{margin-top:18px}.modal-foot .primary-btn{white-space:nowrap}@media(max-width:600px){.profile-grid{grid-template-columns:repeat(2,1fr)}.individual-stats{grid-template-columns:repeat(2,1fr)}.player-form-grid,.stats-form-grid{grid-template-columns:repeat(2,1fr)}.player-modal{padding:17px}.modal-foot{align-items:flex-start;flex-direction:column}}
+.scout-roster-overview{margin-top:18px;border-top:1px solid #edf0f5;padding-top:16px}.roster-overview-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}.roster-overview-head h3{font:800 12px Manrope;color:#29364b;margin:0 0 4px}.roster-overview-head p{font-size:9px;color:#8995a6;margin:0}.roster-overview-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.roster-side{border:1px solid #e8edf4;border-radius:9px;padding:11px;min-width:0}.roster-home{background:#f8fbff}.roster-away{background:#fbf9ff}.roster-side-title{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:9px}.roster-side-title b{font:800 10px Manrope;color:#344056}.roster-side-title span{font-size:8px;color:#8995a6;white-space:nowrap}.roster-player-list{display:grid;gap:6px;max-height:245px;overflow:auto}.roster-player-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:7px 8px;border:1px solid #edf0f5;border-radius:7px;background:#fff}.roster-player-id{min-width:0}.roster-player-id b,.roster-player-id small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.roster-player-id b{font-size:9px;color:#344056}.roster-player-id small{font-size:8px;color:#8995a6;margin-top:2px}.roster-role{font-size:8px;font-weight:700;border-radius:20px;padding:4px 7px;white-space:nowrap}.roster-role.assigned{background:#e8f7ef;color:#168354}.roster-role.unassigned{background:#f0f3f8;color:#75839a}.roster-quick-btn{border:1px solid #dce5f2;border-radius:5px;background:#f7faff;color:#3564a7;font-size:8px;font-weight:700;padding:5px 7px;white-space:nowrap;cursor:pointer}.roster-quick-btn:disabled{opacity:.55;cursor:default}.roster-empty{padding:14px;text-align:center;color:#8995a6;font-size:9px}.theme-dark .scout-roster-overview{border-color:#293a52}.theme-dark .roster-side{background:#17263a;border-color:#30435d}.theme-dark .roster-side-title b,.theme-dark .roster-player-id b{color:#e1eaf7}.theme-dark .roster-player-row{background:#1b2b41;border-color:#30435d}.theme-dark .roster-role.unassigned{background:#293a52;color:#bdcbe0}.theme-dark .roster-quick-btn{background:#203653;border-color:#3a587e;color:#d7e6fb}.theme-dark .roster-empty,.theme-dark .roster-player-id small,.theme-dark .roster-side-title span{color:#a4b3c8}@media(max-width:700px){.roster-overview-grid{grid-template-columns:1fr}.roster-overview-head{flex-direction:column}.roster-player-row{grid-template-columns:minmax(0,1fr) auto}.roster-quick-btn{grid-column:1/-1;width:100%}}`;
+style.textContent += `
+/* VOLLEYDATA THEME SYSTEM */
+.app{transition:background .25s ease,color .25s ease}.theme-toggle{display:flex;align-items:center;gap:8px;border:1px solid #e1e7f0;background:#f7f9fd;color:#52627a;border-radius:999px;padding:6px 10px;font:600 10px 'DM Sans';cursor:pointer;transition:all .2s}.theme-toggle:hover{border-color:#8eaff0;transform:translateY(-1px)}.theme-toggle-icon{font-size:15px;line-height:1;color:#3973df}.theme-switch{width:25px;height:14px;border-radius:20px;background:#dce4f0;padding:2px;display:flex;align-items:center}.theme-switch b{width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .2s}.theme-dark{background:#0b1220;color:#e6edf8}.theme-dark .main{background:#0b1220}.theme-dark .topbar{background:#111c2e;border-color:#23324a}.theme-dark .crumb,.theme-dark .date{color:#94a4bb}.theme-dark .crumb b{color:#e1e9f5}.theme-dark .crumb span{color:#53647d}.theme-dark .avatar{background:#20365b;color:#8db4ff}.theme-dark .theme-toggle{background:#1a2940;border-color:#30435f;color:#d5e0ef}.theme-dark .theme-toggle-icon{color:#f5c66a}.theme-dark .theme-switch{background:#3973df}.theme-dark .theme-switch b{transform:translateX(11px)}.theme-dark .sidebar{background:#080f1c;border-right:1px solid #1b2a40}.theme-dark .nav-item:hover{background:#1b2a43}.theme-dark .content{color:#e6edf8}.theme-dark h1{color:#f0f5fc}.theme-dark .subheading{color:#94a4bb}.theme-dark .eyebrow{color:#80aaff}.theme-dark .stat-card,.theme-dark .panel{background:#131f32;border-color:#26364f;box-shadow:0 4px 18px #0002}.theme-dark .stat-top,.theme-dark .stat-change,.theme-dark .panel-head p,.theme-dark .muted,.theme-dark .count{color:#91a2ba}.theme-dark .stat-value,.theme-dark .panel-head h2{color:#e8effa}.theme-dark .stat-top i{background:#20365b;color:#8eb4ff}.theme-dark .team-info b,.theme-dark .team-row strong,.theme-dark .quick-link b,.theme-dark .activity-row b,.theme-dark .result-detail>b,.theme-dark .result-score>b,.theme-dark .match-side>b,.theme-dark .summary-stat>div span:last-child b,.theme-dark .summary-stat>strong{color:#e1eafa}.theme-dark .team-info small,.theme-dark .team-row strong small,.theme-dark .quick-link small,.theme-dark .activity-row small,.theme-dark .activity-row time,.theme-dark .result-detail>small,.theme-dark .result-date,.theme-dark .result-date small,.theme-dark .summary-stat>div span:last-child small{color:#91a2ba}.theme-dark .team-row,.theme-dark .quick-link,.theme-dark .activity-row,.theme-dark .result-item,.theme-dark .next-match-date,.theme-dark .match-meta,.theme-dark .summary-stat,.theme-dark .dashboard-action,.theme-dark footer{border-color:#26364f}.theme-dark .quick-link{background:transparent}.theme-dark .quick-icon,.theme-dark .team-badge.blue{background:#20365b;color:#8eb4ff}.theme-dark .team-badge.purple{background:#30274e;color:#b9a3ff}.theme-dark .tag,.theme-dark .schedule-badge{background:#173b35;color:#6fe0b5}.theme-dark .notice{background:#172b49;border-color:#294b7c;color:#a9caff}.theme-dark .dashboard-data-note{background:#172740;border-color:#2b4262;color:#a7b9d2}.theme-dark .dashboard-data-note span{color:#8eb4ff}.theme-dark .next-match-date>b{color:#8eb4ff}.theme-dark .home-emblem{background:#20365b;color:#8eb4ff}.theme-dark .away-emblem{background:#30274e;color:#b9a3ff}.theme-dark .match-side>small,.theme-dark .versus-mark,.theme-dark .match-meta{color:#91a2ba}.theme-dark .result-date{color:#b8c6d9}.theme-dark .win-label{color:#61d9aa}.theme-dark .loss-label{color:#f0a16f}.theme-dark .chart-period{background:#202e43;color:#aabbd2}.theme-dark .chart-gridlines i{border-color:#2b3a50}.theme-dark .chart-y-labels,.theme-dark .chart-x-labels{color:#8496b0}.theme-dark .chart-insight{background:#1a2a40;color:#a5b5ca}.theme-dark .summary-icon{filter:brightness(.8) saturate(.9)}.theme-dark .dashboard-quick-links button{background:#17253a;border-color:#2a3b55;color:#e1eafa}.theme-dark .dashboard-quick-links button>i{color:#91a2ba}.theme-dark .filters input,.theme-dark .filters select,.theme-dark .player-form-grid input,.theme-dark .player-form-grid select{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .table-wrap th,.theme-dark th{background:#1a2940;color:#9eafc6}.theme-dark .table-wrap td,.theme-dark td{border-color:#26364f;color:#aebdd1}.theme-dark .table-wrap td b,.theme-dark td b{color:#e2ebf8}.theme-dark .empty-state h2,.theme-dark .scout-placeholder h2{color:#e7effa}.theme-dark .empty-state p,.theme-dark .scout-placeholder p{color:#9aabc2}.theme-dark footer{color:#8496b0}.theme-dark .player-modal{background:#131f32;border:1px solid #30435e}.theme-dark .modal-head h2{color:#edf3fc}.theme-dark .modal-head p,.theme-dark .profile-grid small,.theme-dark .modal-foot span{color:#9aabc2}.theme-dark .modal-close{background:#24344c;color:#d2deef}.theme-dark .profile-grid>div,.theme-dark .individual-stats>div{background:#1a2940;border-color:#2b3d58}.theme-dark .profile-grid b{color:#e2ebf8}.theme-dark .profile-section-title,.theme-dark .form-section-label{color:#a9c0e2}.theme-dark .profile-section-title small{color:#8fa2bd}.theme-dark .individual-stats b{color:#8eb4ff}.theme-dark .individual-stats small{color:#9aabc2}.theme-dark .modal-foot{border-color:#2b3d58}.theme-dark .outline-btn{background:#1a2940;border-color:#344963;color:#d5e0ef}.theme-dark .outline-btn:hover{background:#243752}.theme-dark .scout-placeholder,.theme-dark .empty-state{color:#e5edf8}.theme-dark .log-item{border-color:#2a3b55;color:#bdc9da}.theme-dark .log-item span,.theme-dark .log-empty{color:#8fa2bd}.theme-dark .court-panel,.theme-dark .scoreboard,.theme-dark .action-panel,.theme-dark .log-panel{background:#131f32;border-color:#26364f}.theme-dark .player-box{background:#20365b;border-color:#3c5b87;color:#dce9ff}.theme-dark .volleyball-court{border-color:#47658b}.theme-dark .notice b{color:#d7e7ff}
+@media(max-width:650px){.theme-toggle{padding:6px 8px;gap:5px}.theme-toggle>span:nth-child(2){display:none}.top-right{gap:9px}}
+`;
+
+style.textContent += `
+.teams-workspace,.analysis-workspace{display:grid;gap:16px}.team-create-form{display:flex;gap:10px}.team-create-form input{flex:1;min-width:0;height:42px;border:1px solid #dfe5ee;border-radius:8px;padding:0 13px;background:var(--input-bg,#fff);color:inherit;font:600 11px 'DM Sans'}.empty-team-state{text-align:center;padding:38px 20px}.empty-team-state>div{font-size:30px;color:#3475e8}.empty-team-state h3{margin:10px 0 5px}.empty-team-state p{font-size:11px;color:#929cad}.roster-edit-wrap{max-height:340px}.roster-edit-wrap td{padding:6px 5px}.roster-input{width:100%;min-width:0;height:34px;border:1px solid #e1e7ef;border-radius:6px;padding:0 8px;background:var(--input-bg,#fff);color:inherit;font:600 10px 'DM Sans'}.roster-number{min-width:60px}.roster-position{min-width:65px}.row-save-btn{border:0;border-radius:6px;background:#e9f1ff;color:#2865dc;padding:8px 9px;font:800 9px 'DM Sans';cursor:pointer}.team-roster-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+/* v1.4: integrated team name + wide roster table */
+.team-roster-grid{grid-template-columns:minmax(0,1fr)}
+.team-roster-card{width:100%;min-width:0}
+.roster-edit-wrap{max-height:none;overflow-x:auto;overflow-y:visible}
+.roster-edit-wrap table{min-width:760px;table-layout:fixed}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:18%}
+.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:48%}
+.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:18%}
+.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:16%}
+.team-name-field{display:grid;gap:5px;max-width:460px}
+.team-name-field span{font:800 8px 'DM Sans';letter-spacing:1px;color:#8793a5}
+.team-name-field input{width:100%;height:38px;border:1px solid #dfe5ee;border-radius:7px;padding:0 11px;background:var(--input-bg,#fff);color:inherit;font:800 15px Manrope}
+.theme-dark .team-name-field span{color:#9aabc2}
+.theme-dark .team-name-field input{background:#101c2e;border-color:#344660;color:#e8effa}
+.team-roster-card{display:flex;flex-direction:column;min-height:360px}.team-card-top{display:flex;align-items:center;gap:11px}.team-card-mark{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font:800 13px Manrope}.team-card-title{flex:1;min-width:0}.team-card-title h2,.analysis-team-heading h2{font:800 15px Manrope;color:#1d2a40;margin:0 0 4px}.team-card-title p{font-size:9px;color:#929cad;margin:0}.roster-warning{font-size:8px;font-weight:800;letter-spacing:.4px;color:#b7791f;background:#fff5df;padding:6px 8px;border-radius:5px}.roster-progress{margin:18px 0 12px}.roster-progress>div{display:flex;justify-content:space-between;gap:10px;margin-bottom:7px}.roster-progress b{font:800 11px Manrope;color:#344056}.roster-progress span{font-size:9px;color:#929cad}.roster-progress>i{display:block;height:6px;border-radius:10px;background:#edf1f6;overflow:hidden}.roster-progress>i>b{display:block;height:100%;background:linear-gradient(90deg,#3475e8,#63a2ff);border-radius:10px}.roster-table-wrap{flex:1;overflow:auto;max-height:245px}.roster-table-wrap table{width:100%;border-collapse:collapse}.roster-table-wrap th{padding:9px 8px}.roster-table-wrap td{padding:10px 8px}.position-chip{display:inline-block;border-radius:5px;padding:4px 7px;background:#edf3ff;color:#3268c3;font-size:9px;font-weight:800}.team-card-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:14px;padding-top:13px;border-top:1px solid #edf0f5}.team-card-footer>span{font-size:9px;color:#929cad}.team-card-footer .primary-btn{padding:9px 12px}.team-footer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.roster-save-all{padding:9px 12px}.theme-dark .roster-save-all{background:#20365b;color:#a9c6ff}.primary-btn:disabled{opacity:.45;cursor:not-allowed}.team-add-modal{width:min(650px,100%)}.analysis-mode-tabs{display:flex;gap:8px;margin-bottom:20px}.analysis-mode-tabs button{border:1px solid #dfe6f0;background:#f7f9fc;color:#637189;border-radius:8px;padding:11px 16px;font:700 10px 'DM Sans';cursor:pointer}.analysis-mode-tabs button.active{background:#2865dc;border-color:#2865dc;color:white;box-shadow:0 5px 14px #2865dc30}.analysis-team-selects{display:flex;align-items:end;gap:15px;max-width:680px}.analysis-team-selects label{display:grid;gap:7px;flex:1;font-size:8px;font-weight:800;letter-spacing:.8px;color:#8793a5}.analysis-team-selects select{height:42px;border:1px solid #dfe5ee;border-radius:7px;padding:0 12px;background:white;color:#344056;font:600 11px 'DM Sans'}.analysis-vs{font:800 11px Manrope;color:#98a5b7;padding-bottom:13px}.analysis-readiness{padding:12px 14px;border-radius:8px;background:#edf5ff;border:1px solid #d9e8ff;color:#416baf;font-size:10px;line-height:1.6}.analysis-readiness span{font-size:14px;margin-right:8px}.analysis-results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.analysis-results.single-analysis{grid-template-columns:1fr}.analysis-team-panel{min-width:0}.analysis-team-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:17px}.analysis-metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.analysis-metric{padding:13px;border:1px solid #edf0f5;border-radius:8px;background:#fbfcfe}.analysis-metric small,.analysis-metric b,.analysis-metric span{display:block}.analysis-metric small{font-size:8px;color:#8995a6}.analysis-metric b{font:800 23px Manrope;color:#2865dc;margin:5px 0 2px}.analysis-metric span{font-size:8px;color:#a0a9b7}.analysis-comparison .panel-head{margin-bottom:15px}.compare-row{display:grid;grid-template-columns:150px 1fr;gap:15px;align-items:center;margin:13px 0}.compare-row>div:first-child{display:flex;justify-content:space-between;gap:8px}.compare-row span{font-size:9px;color:#7d8ba0}.compare-row b{font-size:10px;color:#344056}.compare-bars{height:10px;display:flex;gap:3px;background:#f0f3f8;border-radius:10px;overflow:hidden}.compare-bars i{display:block;height:100%;background:#3475e8;border-radius:10px}.compare-bars i+i{background:#8b6bd6}.compare-legend{display:flex;gap:18px;justify-content:flex-end;font-size:9px;color:#8491a4;margin-top:16px}.compare-legend span:first-child{color:#3475e8}.compare-legend span:last-child{color:#8b6bd6}
+.theme-dark .team-card-title h2,.theme-dark .analysis-team-heading h2{color:#e8effa}.theme-dark .roster-progress b,.theme-dark .compare-row b{color:#e1eafa}.theme-dark .roster-progress span,.theme-dark .team-card-footer>span,.theme-dark .team-card-title p{color:#91a2ba}.theme-dark .roster-progress>i{background:#2a3b55}.theme-dark .roster-warning{background:#49391f;color:#f2c66e}.theme-dark .position-chip{background:#20365b;color:#9abaff}.theme-dark .team-card-footer{border-color:#2b3d58}.theme-dark .analysis-mode-tabs button{background:#1a2940;border-color:#344963;color:#c0cde0}.theme-dark .analysis-mode-tabs button.active{background:#2865dc;color:white}.theme-dark .analysis-team-selects label{color:#9aabc2}.theme-dark .analysis-team-selects select{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .analysis-vs{color:#9aabc2}.theme-dark .analysis-readiness{background:#172740;border-color:#2b4262;color:#a7b9d2}.theme-dark .analysis-metric{background:#1a2940;border-color:#2b3d58}.theme-dark .analysis-metric small,.theme-dark .analysis-metric span{color:#9aabc2}.theme-dark .analysis-metric b{color:#8eb4ff}.theme-dark .compare-bars{background:#26364f}.theme-dark .compare-row span{color:#9aabc2}
+@media(max-width:760px){.team-roster-grid,.analysis-results{grid-template-columns:1fr}.analysis-team-selects{align-items:stretch;flex-direction:column;gap:10px}.analysis-vs{text-align:center;padding:0}.analysis-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.compare-row{grid-template-columns:1fr;gap:7px}}
+`;
+
+style.textContent += `
+.scout-helper{font-size:10px;color:#929cad;margin:5px 0 0}.scout-entry-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:10px}.scout-entry-grid label,.match-notes label{display:grid;gap:6px;font-size:8px;font-weight:800;letter-spacing:.7px;color:#8793a5}.scout-entry-grid select,.substitution-controls select{height:37px;min-width:0;border:1px solid #dfe5ee;border-radius:7px;padding:0 9px;background:white;color:#344056;font:600 10px 'DM Sans'}.scout-record-btn{width:100%;margin-top:12px}.substitution-box{margin-top:18px;padding-top:15px;border-top:1px solid #edf0f5}.substitution-box h3{font:800 11px Manrope;color:#344056;margin:0 0 10px}.substitution-controls{display:grid;grid-template-columns:.7fr 1fr 1.3fr auto;gap:7px}.substitution-box>small{display:block;font-size:8px;color:#929cad;margin-top:8px;line-height:1.5}.match-notes{margin-top:16px;padding-top:14px;border-top:1px solid #edf0f5}.match-notes textarea{width:100%;min-height:90px;resize:vertical;border:1px solid #dfe5ee;border-radius:7px;padding:10px;background:white;color:#344056;font:10px 'DM Sans';margin-top:8px}.scout-record-btn:disabled{opacity:.45;cursor:not-allowed}
+.theme-dark .scout-helper,.theme-dark .substitution-box>small{color:#9aabc2}.theme-dark .scout-entry-grid label,.theme-dark .match-notes label{color:#9aabc2}.theme-dark .scout-entry-grid select,.theme-dark .substitution-controls select,.theme-dark .match-notes textarea{background:#101c2e;border-color:#344660;color:#e0e9f6}.theme-dark .substitution-box,.theme-dark .match-notes{border-color:#2b3d58}.theme-dark .substitution-box h3{color:#e1eafa}
+@media(max-width:760px){.scout-entry-grid{grid-template-columns:1fr}.substitution-controls{grid-template-columns:1fr 1fr}.scout-bottom-grid{grid-template-columns:1fr}}
+`;
+document.head.appendChild(style);
+
+/* React is mounted after all runtime styles are registered. */
+
+const autoScoreStyle = document.createElement("style");
+autoScoreStyle.textContent = `.auto-score-hint{font-size:9px;color:#7d8ba0;font-weight:600}.reserve-box{border-color:#8aa2c4;background:#f4f7fb;color:#536b8d}.theme-dark .reserve-box{background:#1d2c43;color:#d0def0;border-color:#506786}.libero-column{align-items:stretch}.libero-box small{font-size:7px;letter-spacing:1px;opacity:.75}.score-team{min-height:145px}.score-add{display:none!important}@media(max-width:650px){.libero-box{min-height:65px}}
+.compact-score-panel{padding:13px 17px}.compact-score-panel .scout-topline h2{font-size:14px}.compact-score-panel .scout-helper{font-size:9px;margin:3px 0 0}.compact-scoreboard{grid-template-columns:1fr 48px 1fr;gap:10px;margin:9px 0}.compact-scoreboard .score-team{padding:7px 10px;gap:3px}.compact-scoreboard .score-team strong{font-size:32px;line-height:1.1}.compact-scoreboard .score-team select{width:100%;max-width:230px;text-align:center;border:0;background:transparent;color:#2c4775;font:700 10px Manrope;outline:none}.compact-scoreboard .away-score select{color:#684ca5}.compact-scoreboard .auto-score-hint{font-size:7px}.compact-scoreboard .score-middle b{font-size:17px}.lineup-select{width:100%;min-width:0;height:39px;border:1px solid #a8bee8;border-radius:7px;padding:5px;background:#edf4ff;color:#2859a6;font:600 8px 'DM Sans'}.away-libero-select{border-color:#b8a7df;background:#f3efff;color:#694ca9}.lineup-player{cursor:default}.lineup-player select{width:100%;min-width:0;border:0;background:transparent;color:inherit;font:700 8px 'DM Sans';text-align:center;outline:none}.lineup-player select option{color:#24334a}.lineup-player small{font-size:7px}.libero-column{min-width:0}.court-layout{grid-template-columns:145px minmax(0,1fr) 145px}.theme-dark .compact-scoreboard .score-team select{color:#dce8fb}.theme-dark .lineup-select{background:#20365b;border-color:#3c5b87;color:#dce9ff}.theme-dark .away-libero-select{background:#30274e;border-color:#68578e;color:#e2d9ff}.theme-dark .lineup-player select{color:#e3edfc}
+/* v1.2: keep live scoreboard visible while the scouting workspace scrolls */
+.scouting-workspace{position:relative;align-items:start}
+.compact-score-panel{position:sticky;top:10px;z-index:50;isolation:isolate;background:var(--panel-bg,#fff);box-shadow:0 8px 24px rgba(5,15,35,.22);border:1px solid rgba(110,135,175,.28)}
+.theme-dark .compact-score-panel{background:#111d30;box-shadow:0 8px 26px rgba(0,0,0,.42);border-color:#31435d}
+/* v1.2.1: reduce sticky scoreboard height while keeping scores readable */
+.compact-score-panel{padding:7px 11px!important;border-radius:10px}
+.compact-score-panel .scout-topline h2{font-size:12px!important;line-height:1.15}
+.compact-score-panel .scout-topline{min-height:18px}
+.compact-score-panel .scout-helper{font-size:8px!important;margin:1px 0 0!important}
+.compact-score-panel .live-pill{font-size:7px;padding:4px 7px}
+.compact-score-panel .compact-scoreboard{margin:4px 0!important;gap:6px!important;grid-template-columns:minmax(0,1fr) 38px minmax(0,1fr)!important}
+.compact-score-panel .score-team{min-height:0!important;padding:4px 7px!important;gap:2px!important;border-radius:7px}
+.compact-score-panel .score-team strong{font-size:25px!important;line-height:1!important}
+.compact-score-panel .score-team select{font-size:9px!important;line-height:1.2;padding:0}
+.compact-score-panel .score-middle b{font-size:14px!important;line-height:1.1}
+.compact-score-panel .score-middle span,.compact-score-panel .score-middle small{font-size:7px}
+.compact-score-panel .score-middle small{margin-top:2px}
+.compact-score-panel .compact-scoreboard .auto-score-hint{font-size:6px!important;line-height:1.1}
+.compact-score-panel .scout-toolbar{padding-top:5px!important;gap:5px}
+.compact-score-panel .scout-toolbar label{font-size:8px}
+.compact-score-panel .scout-toolbar select{height:27px;font-size:9px}
+.compact-score-panel .scout-toolbar .outline-btn{padding:5px 7px!important;font-size:8px;line-height:1.1}
+@media(max-width:760px){.compact-score-panel{top:4px;padding:6px 8px!important}.compact-score-panel .compact-scoreboard{grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr)!important}.compact-score-panel .score-team strong{font-size:22px!important}.compact-score-panel .scout-toolbar{gap:4px}.compact-score-panel .scout-toolbar .outline-btn{padding:5px 6px!important}}
+.compact-score-panel .scout-toolbar{padding-top:8px}
+@media(max-width:760px){.compact-score-panel{top:6px;padding:9px 10px}.compact-score-panel .scout-toolbar{gap:5px;flex-wrap:wrap}.compact-score-panel .scout-toolbar .outline-btn{padding:7px 8px;font-size:9px}}
+`;
+document.head.appendChild(autoScoreStyle);
+
+
+/* VOLLEYDATA v1.4.1 — side-by-side team rosters with six visible starter rows */
+style.textContent += `
+.team-roster-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:14px;
+  align-items:start;
+}
+.team-roster-card{min-width:0;padding:14px;}
+.team-card-top{align-items:flex-start;gap:8px;}
+.team-card-mark{flex:0 0 34px;width:34px;height:34px;font-size:11px;}
+.team-card-title{min-width:0;}
+.team-name-field{max-width:none;}
+.team-name-field input{height:34px;font-size:13px;}
+.roster-progress{margin:12px 0 8px;}
+.roster-edit-wrap{max-height:none;overflow:visible;}
+.roster-edit-wrap table{width:100%;min-width:0;table-layout:fixed;}
+.roster-edit-wrap th{padding:7px 4px;font-size:7px;letter-spacing:.2px;white-space:normal;}
+.roster-edit-wrap td{padding:5px 3px;}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:19%;}
+.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:39%;}
+.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:18%;}
+.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:24%;}
+.roster-input{height:31px;padding:0 5px;font-size:9px;}
+.roster-number,.roster-position{min-width:0;}
+.roster-edit-wrap .row-save-btn{padding:7px 5px;font-size:8px;width:100%;}
+.team-card-footer{align-items:flex-start;flex-direction:column;margin-top:10px;padding-top:10px;}
+.team-footer-actions{width:100%;}
+.team-footer-actions button{flex:1;white-space:normal;padding:8px 6px;font-size:8px;}
+@media(max-width:760px){
+  .team-roster-grid{grid-template-columns:minmax(0,1fr);}
+  .roster-edit-wrap table{min-width:0;}
+}
+`;
+
+
+const lineupEntryStyle = document.createElement("style");
+lineupEntryStyle.textContent = `.lineup-entry-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--border,#e8edf4)}.lineup-entry-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}.lineup-entry-card{min-width:0;border:1px solid #dce6f5;border-radius:10px;overflow:hidden;background:#fbfdff}.away-entry{border-color:#e4ddf4;background:#fdfcff}.lineup-entry-title{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;background:#edf4ff;color:#315b9a}.away-entry .lineup-entry-title{background:#f2edff;color:#6951a1}.lineup-entry-title b{font-size:11px}.lineup-entry-title small{font-size:8px;opacity:.75}.lineup-entry-table-wrap{width:100%;overflow-x:auto}.lineup-entry-table{width:100%;border-collapse:collapse;font-size:9px}.lineup-entry-table th,.lineup-entry-table td{padding:8px 7px;text-align:left;border-bottom:1px solid #e9eef5;white-space:nowrap}.lineup-entry-table th{font-size:8px;color:#8491a4;background:#f7f9fc}.lineup-entry-table td:first-child{font-weight:700;color:#596b83}.lineup-entry-table select{width:100%;min-width:105px;border:1px solid #dce4ef;border-radius:5px;padding:6px;background:white;color:#33445c;font:9px 'DM Sans'}.lineup-entry-table td:nth-child(3),.lineup-entry-table td:nth-child(4){font-weight:700;color:#405b83}.theme-dark .lineup-entry-card{background:#17253a;border-color:#344965}.theme-dark .away-entry{background:#201d35;border-color:#51446f}.theme-dark .lineup-entry-title{background:#20365b;color:#dce9ff}.theme-dark .away-entry .lineup-entry-title{background:#30274e;color:#e2d9ff}.theme-dark .lineup-entry-table th{background:#1d2c43;color:#a9bad0}.theme-dark .lineup-entry-table td{border-color:#34445b;color:#d6e1ef}.theme-dark .lineup-entry-table select{background:#203047;color:#e3edfc;border-color:#465d7a}@media(max-width:760px){.lineup-entry-grid{grid-template-columns:1fr}}`;
+document.head.appendChild(lineupEntryStyle);
+
+
+const lineupCollapseStyle = document.createElement("style");
+lineupCollapseStyle.textContent = `.lineup-entry-section{margin:0 0 18px;padding:0;border:1px solid var(--border,#e8edf4);border-radius:10px;overflow:hidden}.lineup-collapse-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px 16px;border:0;background:var(--panel,#fff);color:var(--text,#243247);text-align:left;cursor:pointer}.lineup-collapse-toggle>span:first-child{display:flex;flex-direction:column;gap:3px}.lineup-collapse-toggle b{font-size:13px}.lineup-collapse-toggle small{font-size:10px;color:var(--muted,#8491a4)}.lineup-chevron{width:27px;height:27px;display:grid;place-items:center;border-radius:50%;background:#edf4ff;color:#315b9a;font-size:20px;transition:transform .2s}.lineup-chevron.open{transform:rotate(180deg)}.lineup-entry-content{padding:0 14px 14px}.lineup-entry-content .lineup-entry-grid{margin-top:4px}.theme-dark .lineup-collapse-toggle{background:#17253a;color:#e3edfc}.theme-dark .lineup-collapse-toggle small{color:#a9bad0}`;
+document.head.appendChild(lineupCollapseStyle);
+const rosterNumberEntryStyle = document.createElement("style");
+rosterNumberEntryStyle.textContent = `.roster-number-entry{display:flex;align-items:center;gap:5px;flex:0 0 auto}.roster-number-entry span{font-size:8px;color:var(--muted,#8491a4);white-space:nowrap}.roster-number-entry input{width:54px;height:30px;border:1px solid #cbd8eb;border-radius:6px;padding:0 5px;text-align:center;background:#fff;color:#263b59;font:700 11px 'DM Sans';outline:none}.roster-number-entry input:focus{border-color:#3978df;box-shadow:0 0 0 2px #3978df22}.theme-dark .roster-number-entry input{background:#203047;border-color:#465d7a;color:#e3edfc}.roster-player-row{gap:8px}.roster-player-id{min-width:0;flex:1}.roster-player-id b{overflow-wrap:anywhere}@media(max-width:520px){.roster-number-entry{flex-direction:column;align-items:flex-end;gap:2px}.roster-number-entry span{font-size:7px}.roster-number-entry input{width:50px}}`;
+document.head.appendChild(rosterNumberEntryStyle);
+
+const rosterFinalStyle = document.createElement("style");
+rosterFinalStyle.textContent = `
+.team-roster-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px!important;align-items:start}
+.team-roster-card{min-width:0;padding:12px!important}
+.roster-edit-wrap{max-height:none!important;height:auto!important;overflow:visible!important}
+.roster-edit-wrap table{width:100%;table-layout:fixed}
+.roster-edit-wrap th{font-size:8px;padding:6px 4px}
+.roster-edit-wrap td{padding:3px 3px}
+.roster-input{height:27px;font-size:9px}
+.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:24%}.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:51%}.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:25%}
+.team-card-footer{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:space-between!important}
+.roster-save-all{padding:9px 16px!important}
+@media(max-width:760px){.team-roster-grid{grid-template-columns:1fr!important}.roster-edit-wrap{overflow:visible!important}}
+`;
+document.head.appendChild(rosterFinalStyle);
+
+const rosterAddStyle = document.createElement("style");
+rosterAddStyle.id = "volleydata-v1-9-roster-add";
+rosterAddStyle.textContent = `.roster-card-actions{display:flex;align-items:center;gap:8px;margin-left:auto}.roster-add-btn{border:1px solid #d9e5f7;background:#f3f7ff;color:#2865dc;border-radius:7px;padding:8px 10px;font:800 9px 'DM Sans';white-space:nowrap;cursor:pointer}.roster-add-btn:disabled{opacity:.45;cursor:not-allowed}.theme-dark .roster-add-btn{background:#20365b;border-color:#3a587e;color:#c2d7ff}@media(max-width:700px){.roster-card-actions{flex-direction:column;align-items:flex-end}.team-card-top{flex-wrap:wrap}}`;
+document.head.appendChild(rosterAddStyle);
+
+
+const rosterManagementStyle = document.createElement("style");
+rosterManagementStyle.textContent = `.roster-edit-wrap{overflow:visible!important}.roster-edit-wrap table{min-width:0!important;table-layout:fixed}.roster-edit-wrap th:nth-child(1),.roster-edit-wrap td:nth-child(1){width:16%}.roster-edit-wrap th:nth-child(2),.roster-edit-wrap td:nth-child(2){width:31%}.roster-edit-wrap th:nth-child(3),.roster-edit-wrap td:nth-child(3){width:16%}.roster-edit-wrap th:nth-child(4),.roster-edit-wrap td:nth-child(4){width:19%}.roster-edit-wrap th:nth-child(5),.roster-edit-wrap td:nth-child(5){width:18%}.roster-role-select{min-width:0!important}.roster-delete-btn{border:1px solid #f0caca;background:#fff4f4;color:#bd3d3d;border-radius:5px;padding:6px 5px;font:700 8px 'DM Sans';cursor:pointer}.roster-delete-btn:disabled{opacity:.35;cursor:not-allowed}.theme-dark .roster-delete-btn{background:#43272b;border-color:#714047;color:#ffb7bd}`;
+document.head.appendChild(rosterManagementStyle);
+
+
+
+const liveScoutingUpgradeStyle = document.createElement("style");
+liveScoutingUpgradeStyle.textContent = `.serve-indicator{display:block!important;font-size:7px!important;font-weight:800;color:#15966a!important;white-space:nowrap}.serve-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:10px;border:1px solid #e2eaf5;border-radius:8px;background:#f7faff}.serve-control>span{font-size:8px;font-weight:800;letter-spacing:.6px;color:#8491a4}.serve-control>b{font-size:10px;color:#2d5eaa}.serve-control>small{flex:1 1 100%;font-size:8px;color:#8995a6}.serve-control .outline-btn{margin-left:auto;padding:7px 9px;font-size:8px}.scout-event-summary{margin-top:13px;padding-top:11px;border-top:1px solid #edf0f5}.scout-event-summary>b{font:800 10px Manrope;color:#344056}.scout-event-summary>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}.scout-event-summary span{display:flex;justify-content:space-between;gap:5px;padding:7px;border:1px solid #edf0f5;border-radius:6px;background:#fbfcfe;font-size:8px;color:#77859a}.scout-event-summary strong{color:#2f5fa9;font-size:10px}.theme-dark .serve-control{background:#172740;border-color:#30435d}.theme-dark .serve-control>b,.theme-dark .scout-event-summary>b{color:#dce9ff}.theme-dark .serve-control>small{color:#9aabc2}.theme-dark .scout-event-summary{border-color:#30435d}.theme-dark .scout-event-summary span{background:#1b2b41;border-color:#30435d;color:#b7c6da}.theme-dark .scout-event-summary strong{color:#8eb4ff}@media(max-width:600px){.scout-event-summary>div{grid-template-columns:repeat(2,minmax(0,1fr))}.serve-control .outline-btn{margin-left:0}}`;
+document.head.appendChild(liveScoutingUpgradeStyle);
+
+const lineupNumberInputStyle = document.createElement("style");
+lineupNumberInputStyle.textContent = `.lineup-number-input{width:58px;max-width:100%;height:30px;border:1px solid #a8bee8;border-radius:6px;padding:4px 6px;text-align:center;background:#fff;color:#263b59;font:700 11px 'DM Sans'}.lineup-empty-hint{color:#9aa6b6;font-size:8px}.lineup-apply-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px}.lineup-apply-row small{font-size:8px;color:#7d8ba0}.lineup-apply-btn{white-space:nowrap;padding:9px 12px;font-size:9px}.theme-dark .lineup-number-input{background:#203047;color:#e3edfc;border-color:#465d7a}@media(max-width:760px){.lineup-apply-row{align-items:stretch;flex-direction:column}.lineup-apply-btn{width:100%}}`;
+document.head.appendChild(lineupNumberInputStyle);
+
+/* Safe interaction layer: avoid assigning z-index/position to every form control.
+   This prevents controls from creating overlapping stacking contexts. */
+const globalClickabilityPatch = document.createElement("style");
+globalClickabilityPatch.textContent = `
+  #root { min-height:100vh; }
+  #root .app { min-height:100vh; }
+  #root button, #root input, #root select, #root textarea { pointer-events:auto; }
+  #root button { cursor:pointer; touch-action:manipulation; }
+  #root .sidebar { z-index:30; }
+  #root .modal-backdrop { z-index:1000; }
+  #root .modal-backdrop > .player-modal { position:relative; z-index:1001; }
+  #root .chart-gridlines, #root .chart-plot svg { pointer-events:none; }
+  #root .content, #root main, #root .workspace, #root .teams-workspace, #root .team-roster-grid { position:relative; z-index:1; }
+  #root .team-roster-card button, #root .team-roster-card input, #root .team-roster-card select { position:relative; z-index:2; }
+  #root .modal-backdrop { pointer-events:auto; }
+  #root .modal-backdrop form, #root .modal-backdrop button, #root .modal-backdrop input, #root .modal-backdrop select { pointer-events:auto; }
+`;
+document.head.appendChild(globalClickabilityPatch);
+
+const manualCourtStyle = document.createElement("style");
+manualCourtStyle.textContent = `.manual-court-layout{display:block}.manual-court-layout .volleyball-court{width:100%}.manual-player-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;cursor:pointer;padding:9px 4px;border:1px dashed #9bb5dc;background:#f4f8ff;color:#315b91;min-height:76px}.manual-player-box b{font-size:14px}.manual-player-box span{font-size:9px;font-weight:700}.manual-player-box:disabled{opacity:.45;cursor:not-allowed}.away-half .manual-player-box{border-color:#b8a7df;background:#f7f3ff;color:#6951a1}.theme-dark .manual-player-box{background:#20365b;color:#e3edfc;border-color:#5274a4}.theme-dark .away-half .manual-player-box{background:#30274e;color:#e2d9ff;border-color:#7866a7}.court-player-backdrop{z-index:10000}.court-player-modal{max-width:480px}.court-player-modal .player-form-grid{grid-template-columns:1fr 1fr;gap:12px;padding:18px 0}.court-player-modal label{display:flex;flex-direction:column;gap:6px;font-size:11px;font-weight:700}.court-player-modal input,.court-player-modal select{height:40px;border:1px solid #d6e0ed;border-radius:7px;padding:8px;background:#fff;color:#263b59}.court-player-modal .modal-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}@media(max-width:600px){.court-player-modal .player-form-grid{grid-template-columns:1fr}}`;
+document.head.appendChild(manualCourtStyle);
+
+
+/* VOLLEYDATA v1.15 — refreshed professional court visual */
+const courtVisualRefresh = document.createElement("style");
+courtVisualRefresh.textContent = `
+/* Realistic indoor volleyball court: 18 x 9 m, two 9 x 9 m sides */
+.court-panel{background:linear-gradient(145deg,#fff 0%,#f4f7fb 100%);border:1px solid #dce5f0;border-radius:18px;box-shadow:0 12px 32px rgba(24,45,78,.08)}
+.court-panel .panel-head{padding-bottom:15px;border-bottom:1px solid #e8edf5;margin-bottom:18px}
+.manual-court-layout{padding:6px 2px 2px}
+.manual-court-layout .court-layout{display:block}
+.manual-court-layout .volleyball-court{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr);gap:0;width:100%;min-height:390px;padding:15px;border:0;border-radius:13px;overflow:hidden;background:linear-gradient(135deg,#10243e,#1b3554 52%,#10243e);box-shadow:0 16px 28px rgba(14,32,56,.2),inset 0 0 0 1px rgba(255,255,255,.16)}
+.manual-court-layout .court-half{position:relative;z-index:1;min-width:0;display:flex;flex-direction:column;padding:20px 15px 16px;gap:12px;overflow:hidden;background-color:#c98b4e;background-image:repeating-linear-gradient(0deg,rgba(104,59,25,.10) 0 1px,transparent 1px 15px),linear-gradient(135deg,#e7b979,#c98a4c)}
+.manual-court-layout .away-half{background-color:#b87554;background-image:repeating-linear-gradient(0deg,rgba(104,45,31,.10) 0 1px,transparent 1px 15px),linear-gradient(135deg,#d99b76,#b96f50)}
+/* Sidelines/end lines and attack line (3 m from the net) */
+.manual-court-layout .court-half:before{content:"";position:absolute;inset:10px;border:2px solid rgba(255,255,255,.94);pointer-events:none;z-index:1}
+.manual-court-layout .court-half:after{content:"";position:absolute;top:10px;bottom:10px;width:2px;left:auto;right:33.333%;background:rgba(255,255,255,.95);box-shadow:0 0 0 1px rgba(90,55,25,.12);pointer-events:none;z-index:1}
+.manual-court-layout .away-half:after{left:33.333%;right:auto}
+.manual-court-layout .court-team-label{position:relative;z-index:2;align-self:center;max-width:90%;padding:6px 14px;border-radius:30px;background:rgba(20,43,68,.82);border:1px solid rgba(255,255,255,.35);color:#fff;font-size:9px;font-weight:900;letter-spacing:1px}
+.manual-court-layout .player-grid{position:relative;z-index:2;flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(105px,1fr));gap:10px;padding:5px 0}
+.manual-court-layout .manual-player-box{position:relative;z-index:2;min-width:0;min-height:88px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px 4px;border:1px solid rgba(255,255,255,.9);border-radius:10px;background:linear-gradient(155deg,rgba(250,253,255,.97),rgba(220,237,249,.95));color:#17456a;box-shadow:0 5px 12px rgba(68,47,24,.17),inset 0 1px 0 #fff;cursor:pointer;transition:transform .18s,box-shadow .18s}
+.manual-court-layout .manual-player-box:hover{transform:translateY(-2px);box-shadow:0 9px 17px rgba(37,48,65,.24)}
+.manual-court-layout .manual-player-box small{display:inline-flex;padding:4px 8px;border-radius:20px;background:#dcebf6;color:#54738e;font-size:7px;font-weight:900;letter-spacing:.7px}
+.manual-court-layout .manual-player-box b{font:900 22px Manrope,sans-serif;line-height:1;color:#17456a;max-width:100%;overflow-wrap:anywhere}
+.manual-court-layout .manual-player-box span{font-size:9px;font-weight:800;color:#52718a}
+.manual-court-layout .away-half .manual-player-box{background:linear-gradient(155deg,#fffaf7,#f7dfd7);color:#843f3b}
+.manual-court-layout .away-half .manual-player-box small{background:#f5dcd5;color:#9b5c53}
+.manual-court-layout .away-half .manual-player-box b{color:#843f3b}
+.manual-court-layout .away-half .manual-player-box span{color:#a36b61}
+.manual-court-layout .court-net{position:relative;z-index:4;margin:-15px 0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.95) 0 2px,rgba(22,39,60,.55) 2px 5px),repeating-linear-gradient(90deg,transparent 0 5px,rgba(255,255,255,.75) 5px 7px);border-left:3px solid #f7fbff;border-right:3px solid #f7fbff;box-shadow:0 0 10px rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center}
+.manual-court-layout .court-net span{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-90deg);padding:6px 10px;border-radius:4px;background:#142b46;color:#fff;font-size:8px;font-weight:900;letter-spacing:2px;white-space:nowrap}
+.manual-court-layout .court-legend{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:13px;padding:10px 13px;border-radius:10px;background:#eef3f9;color:#64758b;font-size:9px}
+.theme-dark .court-panel{background:linear-gradient(145deg,#142238,#101c2e);border-color:#2c405b}
+.theme-dark .court-panel .panel-head{border-color:#2c405b}
+.theme-dark .manual-court-layout .volleyball-court{background:linear-gradient(135deg,#09182b,#183653 55%,#09182b)}
+.theme-dark .manual-court-layout .court-legend{background:#1b2b42;color:#b4c3d7}
+@media(max-width:760px){.manual-court-layout .volleyball-court{min-height:300px;grid-template-columns:minmax(0,1fr) 14px minmax(0,1fr);padding:9px}.manual-court-layout .court-half{padding:14px 8px 10px}.manual-court-layout .court-half:before{inset:7px}.manual-court-layout .court-half:after{top:7px;bottom:7px}.manual-court-layout .player-grid{gap:6px;grid-template-rows:repeat(2,minmax(75px,1fr))}.manual-court-layout .manual-player-box{min-height:70px;padding:6px 2px}.manual-court-layout .manual-player-box b{font-size:17px}.manual-court-layout .manual-player-box span{font-size:8px}.manual-court-layout .court-team-label{font-size:7px;padding:5px 8px}}
+`;
+document.head.appendChild(courtVisualRefresh);
+
+
+/* VOLLEYDATA v1.17 — flat top-down court with two external libero slots */
+const courtTopDownLiberoStyle = document.createElement("style");
+courtTopDownLiberoStyle.textContent = `
+.manual-court-layout{display:grid!important;grid-template-columns:104px minmax(0,1fr) 104px;gap:12px;align-items:stretch}
+.manual-court-layout .volleyball-court{min-height:410px;grid-template-columns:minmax(0,1fr) 12px minmax(0,1fr);padding:12px;border:3px solid #f8fafc;border-radius:5px;background:#eeb66f;box-shadow:0 10px 26px rgba(15,35,65,.16)}
+.manual-court-layout .court-half{padding:13px 10px;gap:8px;background-color:#e7ad67;background-image:repeating-linear-gradient(0deg,rgba(111,68,31,.08) 0 1px,transparent 1px 14px),linear-gradient(135deg,#f3c681,#dfa15a)}
+.manual-court-layout .away-half{background-color:#e7ad67;background-image:repeating-linear-gradient(0deg,rgba(111,68,31,.08) 0 1px,transparent 1px 14px),linear-gradient(135deg,#f3c681,#dfa15a)}
+.manual-court-layout .court-half:before{inset:4px;border:2px solid #fff}
+.manual-court-layout .court-half:after{top:4px;bottom:4px;width:2px;right:33.333%;background:#fff;box-shadow:none}
+.manual-court-layout .away-half:after{left:33.333%;right:auto}
+.manual-court-layout .player-grid{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(105px,1fr));gap:9px;align-content:stretch}
+.manual-court-layout .manual-player-box{min-height:80px;border:1.5px solid #1763bd;border-radius:9px;background:#f8fbff;color:#123d70;box-shadow:0 3px 7px rgba(25,55,90,.14)}
+.manual-court-layout .manual-player-box small{background:#dcecff;color:#245b9b;font-size:7px}
+.manual-court-layout .manual-player-box b{font-size:21px;color:#123d70}
+.manual-court-layout .manual-player-box span{color:#3e6288}
+.manual-court-layout .away-half .manual-player-box{border-color:#b52f3c;background:#fff9f8;color:#7f1e2b}
+.manual-court-layout .away-half .manual-player-box small{background:#ffe3e4;color:#9b303b}
+.manual-court-layout .away-half .manual-player-box b{color:#7f1e2b}
+.manual-court-layout .away-half .manual-player-box span{color:#98515a}
+.manual-court-layout .court-net{margin:-12px 0;background:repeating-linear-gradient(0deg,#fff 0 2px,#263d5c 2px 5px),repeating-linear-gradient(90deg,transparent 0 5px,#fff 5px 7px);border-left:2px solid #fff;border-right:2px solid #fff}
+.court-libero-box{align-self:center;min-width:0;min-height:94px;padding:9px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;border:2px solid #1681e7;border-radius:10px;background:linear-gradient(160deg,#f5faff,#dcecff);color:#174e88;cursor:pointer;box-shadow:0 5px 12px rgba(20,50,90,.12);text-align:center}
+.court-libero-box small{font-size:8px;font-weight:900;letter-spacing:.4px}.court-libero-box b{font:900 23px Manrope}.court-libero-box span{font-size:8px;font-weight:800}
+.away-libero-card{border-color:#d34a52;background:linear-gradient(160deg,#fff8f7,#ffe3e0);color:#96313a}
+.theme-dark .court-libero-box{background:#20365b;color:#dce9ff;border-color:#5274a4}.theme-dark .away-libero-card{background:#39232d;color:#ffe1e2;border-color:#a85c68}
+@media(max-width:760px){.manual-court-layout{grid-template-columns:70px minmax(0,1fr) 70px;gap:5px}.manual-court-layout .volleyball-court{min-height:310px;padding:6px;grid-template-columns:minmax(0,1fr) 8px minmax(0,1fr)}.manual-court-layout .court-half{padding:9px 5px}.manual-court-layout .player-grid{gap:5px;grid-template-rows:repeat(2,minmax(70px,1fr))}.manual-court-layout .manual-player-box{min-height:64px;padding:4px 2px}.manual-court-layout .manual-player-box b{font-size:15px}.manual-court-layout .manual-player-box small{font-size:6px}.manual-court-layout .manual-player-box span{font-size:7px}.court-libero-box{min-height:76px;padding:5px 2px}.court-libero-box small{font-size:6px}.court-libero-box b{font-size:18px}.court-libero-box span{font-size:7px}}
+`;
+document.head.appendChild(courtTopDownLiberoStyle);
+
+createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
